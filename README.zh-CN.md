@@ -12,7 +12,7 @@
 - 从 `StreamingAssets\Common\jackets` 资源包中将每首曲目的封面图提取为 PNG。
 - 将谱面还原为 `#BMSEDITER_PROFILE stargazer` 规格的 `.bms`。
 - 支持曲目搜索与筛选（`전체`（全部）/ `음원 있음`（有音频）/ `커버 있음`（有封面图））、按难度预览·复制·保存 BMS，以及查看 Mikazuki 原文。
-- 可一次性导出勾选的曲目。可选择音频格式（`ogg` / `mp3` / `wav` / `flac`）和包含项（커버 PNG（封面图 PNG）、전 난이도 BMS（全难度 BMS）、`info.json`、음원 태그·커버 임베딩（音频标签·嵌入封面）、한 폴더에 평탄 저장（平铺保存到同一文件夹））。
+- 可一次性导出勾选的曲目。可选择音频格式（`ogg` / `mp3` / `wav` / `flac`）和包含项（`커버 PNG`（封面图 PNG）、`전 난이도 BMS`（全难度 BMS）、`info.json`、`음원 태그·커버 임베딩`（音频标签·嵌入封面）、`한 폴더에 평탄 저장`（平铺保存到同一文件夹））。
 
 ## BMS 转换规格
 - `#BMSEDITER_PROFILE stargazer` / `#SUBTITLE Stargazer`
