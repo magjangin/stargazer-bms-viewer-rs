@@ -106,6 +106,8 @@ pub struct ChartViewItem {
     pub channel_counts: HashMap<String, usize>,
     pub bms_text: String,
     pub raw_preview_text: String,
+    /// BMS 변환 중 생긴 경고 (충돌 병합, BPM 테이블 초과 등)
+    pub bms_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +116,8 @@ pub struct SongDetailResponse {
     pub id: String,
     pub cover_data_url: Option<String>,
     pub charts: Vec<ChartViewItem>,
+    /// 파싱에 실패한 차트별 오류 메시지 (`난이도: 사유`)
+    pub chart_errors: Vec<String>,
     pub load_ms: u128,
 }
 
