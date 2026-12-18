@@ -535,7 +535,7 @@ mod tests {
         assert!((left[2].2 - (0.5 + 1.0 / 768.0)).abs() < 1e-9);
         let down = events
             .iter()
-            .filter(|(c, b, _, _)| c == "13" && *b >= 1.0)
+            .filter(|(c, _, b, _)| c == "13" && *b >= 1.0)
             .count();
         assert_eq!(down, 2, "동시 탭 두 개가 모두 남아야 함");
     }
