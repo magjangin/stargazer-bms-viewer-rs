@@ -412,6 +412,10 @@ fn embed_audio_tags(path: &Path, song: &SongEntry, cover_png: Option<&[u8]>) -> 
     Ok(())
 }
 
+/// 파일·폴더 이름을 Windows/macOS/Linux 모두에서 안전하게 만든다.
+/// - 금지 문자(`<>:"/\|?*`)와 제어 문자 → `_`
+/// - 120자 제한 후 끝의 공백·마침표 제거, 비면 기본 이름
+/// - 예약 장치 이름(CON, PRN, AUX, NUL, COM1-9, LPT1-9; 대소문자·확장자 무관)은 이름 뒤에 `_`
 pub fn sanitize_file_name(name: &str) -> String {
     let invalid = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
     let mut s: String = name
@@ -424,21 +428,43 @@ pub fn sanitize_file_name(name: &str) -> String {
             }
         })
         .collect();
-    s = s.trim().trim_end_matches('.').to_string();
-    if s.is_empty() {
-        s = "untitled".to_string();
-    }
-    let upper = s.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "LPT1" | "LPT2"
-    ) {
-        s.push('_');
-    }
     if s.chars().count() > 120 {
         s = s.chars().take(120).collect();
     }
+    s = s
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c == ' ')
+        .to_string();
+    if s.is_empty() {
+        s = "untitled".to_string();
+    }
+    if is_reserved_device_name(&s) {
+        let stem_end = s.find('.').unwrap_or(s.len());
+        s.insert(stem_end, '_');
+    }
     s
+}
+
+/// Windows 예약 장치 이름인지 (`con`, `Com7.bms`, `LPT9.txt` 등)
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    match (stem.get(..3), stem.get(3..)) {
+        (Some("COM" | "LPT"), Some(n)) => {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        }
+        _ => false,
+    }
 }
 
 fn write_audio_formats(
@@ -495,7 +521,7 @@ fn export_single_song(
             format!("{base}_info.json"),
         )
     } else {
-        let folder_name = sanitize_file_name(&song.id);
+        let folder_name = flat_base.unwrap_or_else(|| sanitize_file_name(&song.id));
         (
             out_root.join(folder_name),
             String::new(),
@@ -571,6 +597,12 @@ fn export_single_song(
             match bundle_scanner::load_chart(song, slot) {
                 Ok(chart) => {
                     let bms_out = bms_exporter::to_bms(&chart, Some(&song.title));
+                    warnings.extend(
+                        bms_out
+                            .warnings
+                            .iter()
+                            .map(|w| format!("차트 '{}': {w}", slot.name)),
+                    );
                     if options.include_bms {
                         let base = sanitize_file_name(&slot.name);
                         let mut candidate = format!("{prefix}{base}.bms");
@@ -657,19 +689,18 @@ pub fn export_batch(
     let started = Instant::now();
     let ffmpeg = find_ffmpeg();
 
+    // 평탄/폴더 레이아웃 모두 곡 이름을 한 번의 추출 안에서 대소문자 무시로 중복 제거한다.
     let mut flat_names: Vec<Option<String>> = vec![None; songs.len()];
-    if options.flat_layout {
-        let mut used = HashSet::new();
-        for (i, s) in songs.iter().enumerate() {
-            let base = sanitize_file_name(&s.id);
-            let mut cand = base.clone();
-            let mut n = 2;
-            while !used.insert(cand.to_ascii_lowercase()) {
-                cand = format!("{base} ({n})");
-                n += 1;
-            }
-            flat_names[i] = Some(cand);
+    let mut used = HashSet::new();
+    for (i, s) in songs.iter().enumerate() {
+        let base = sanitize_file_name(&s.id);
+        let mut cand = base.clone();
+        let mut n = 2;
+        while !used.insert(cand.to_ascii_lowercase()) {
+            cand = format!("{base} ({n})");
+            n += 1;
         }
+        flat_names[i] = Some(cand);
     }
 
     // 병렬 추출 전 공용 자켓 번들 1회 선로드
@@ -696,5 +727,28 @@ pub fn export_batch(
         failed,
         duration_ms: started.elapsed().as_millis(),
         results,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_handles_reserved_device_names_case_insensitively() {
+        for n in [
+            "CON", "prn", "Aux", "nul", "COM1", "com5", "Com9", "LPT1", "lpt3", "LPT9",
+        ] {
+            let s = sanitize_file_name(n);
+            assert_ne!(s.to_ascii_uppercase(), n.to_ascii_uppercase(), "{n}");
+            assert!(!is_reserved_device_name(&s), "{n} -> {s}");
+        }
+        assert_eq!(sanitize_file_name("com7.bms"), "com7_.bms");
+        assert_eq!(sanitize_file_name("COM10"), "COM10");
+        assert_eq!(sanitize_file_name("CONSOLE"), "CONSOLE");
+        assert_eq!(sanitize_file_name("a:b?c*"), "a_b_c_");
+        assert_eq!(sanitize_file_name("  trailing. . "), "trailing");
+        assert_eq!(sanitize_file_name("..."), "untitled");
+        assert_eq!(sanitize_file_name(&"가".repeat(200)).chars().count(), 120);
     }
 }

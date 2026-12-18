@@ -88,31 +88,39 @@ async fn load_song_detail(
         });
 
         let mut charts = Vec::with_capacity(song.charts.len());
+        let mut chart_errors = Vec::new();
         for slot in &song.charts {
-            if let Ok(parsed) = bundle_scanner::load_chart(&song, slot) {
-                let bms = bms_exporter::to_bms(&parsed, Some(&song.title));
-                charts.push(ChartViewItem {
-                    name: slot.name.clone(),
-                    difficulty_label: slot.difficulty_label.clone(),
-                    initial_bpm: parsed.initial_bpm,
-                    duration_sec: parsed.duration_sec,
-                    lane_count: parsed.lane_names.len(),
-                    note_count: parsed.notes.len(),
-                    tap_count: parsed.tap_count(),
-                    hold_count: parsed.hold_count(),
-                    bpm_change_count: parsed.bpm_events.len().saturating_sub(1),
-                    max_measure: bms.max_measure,
-                    channel_counts: bms.channel_counts,
-                    bms_text: bms.text,
-                    raw_preview_text: parsed.raw_preview_text,
-                });
-            }
+            let parsed = match bundle_scanner::load_chart(&song, slot) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    chart_errors.push(format!("{}: {e}", slot.name));
+                    continue;
+                }
+            };
+            let bms = bms_exporter::to_bms(&parsed, Some(&song.title));
+            charts.push(ChartViewItem {
+                name: slot.name.clone(),
+                difficulty_label: slot.difficulty_label.clone(),
+                initial_bpm: parsed.initial_bpm,
+                duration_sec: parsed.duration_sec,
+                lane_count: parsed.lane_names.len(),
+                note_count: parsed.notes.len(),
+                tap_count: parsed.tap_count(),
+                hold_count: parsed.hold_count(),
+                bpm_change_count: parsed.bpm_events.len().saturating_sub(1),
+                max_measure: bms.max_measure,
+                channel_counts: bms.channel_counts,
+                bms_text: bms.text,
+                raw_preview_text: parsed.raw_preview_text,
+                bms_warnings: bms.warnings,
+            });
         }
 
         Ok(SongDetailResponse {
             id: song.id,
             cover_data_url,
             charts,
+            chart_errors,
             load_ms: started.elapsed().as_millis(),
         })
     })
