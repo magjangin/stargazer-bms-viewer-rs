@@ -268,6 +268,12 @@ fn decompress_block(
         1 => {
             // UnityFS LZMA 블록은 5바이트 props 뒤에 바로 원시 스트림이 오고, .lzma 파일 헤더의
             // 8바이트 압축 해제 크기 필드가 없다. 크기는 블록 정보에서 받은 값을 넘겨준다.
+            if compressed.len() < 5 {
+                return Err(format!(
+                    "LZMA 블록이 너무 짧습니다: {}바이트 (최소 5바이트)",
+                    compressed.len()
+                ));
+            }
             let mut out = Vec::new();
             out.try_reserve_exact(uncompressed_size).map_err(|e| {
                 format!("LZMA 출력 버퍼 할당 실패 ({uncompressed_size} 바이트): {e}")
@@ -842,6 +848,7 @@ mod lzma_block_tests {
 
     #[test]
     fn corrupt_sizes_return_errors_instead_of_aborting() {
+        assert!(decompress_block(&[0u8; 3], 1024 * 1024, 1).is_err());
         assert!(decompress_block(&[0u8; 16], usize::MAX / 2, 2).is_err());
         let mut r = BinReader::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0], false);
         assert!(r.read_count_i32(4, "test").is_err());
