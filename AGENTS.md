@@ -17,6 +17,7 @@
 - `#WAV01 normal.wav`, `#WAV02 hold_start.wav`, `#WAV03 hold_end.wav`
 - **4방향 채널 매핑:** `UP` → `16`, `RIGHT` → `12`, `DOWN` → `13`, `LEFT` → `11` (폴백: `0→16, 1→13, 2→11, _→12`)
 - **노트 코드:** 탭 `01`, 홀드 시작 `02` / 끝 `03`, BPM 변경 `08` (`#BPM01..#BPMFF`), 192 ticks/measure + GCD 압축.
+- **출력 규칙:** `#TPO` 기반 `#BMSEDITER_OFFSET`(마디 0 음원 시각의 음수, ms), 칸 충돌 시 덮어쓰지 않고 192→384→768 세분화 후 1/768 이웃 칸 배치(홀드 끝 고정), BPM 키 1e-6 반올림·255개 초과 경고 (`bms_exporter.rs` 테스트 참고).
 
 ## 아키텍처
 - **Frontend (`src/`):** React 19 + Vite 6 (dev port `1427`, 다크 모드, 검색·필터, 체크박스 일괄 추출, 난이도별 BMS 뷰어·복사·저장, 원문 Mikazuki 미리보기, 추출 설정·결과 로그)
