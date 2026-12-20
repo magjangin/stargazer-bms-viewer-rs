@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -44,8 +44,10 @@ export default function App() {
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [scanVersion, setScanVersion] = useState(0);
   const [detail, setDetail] = useState<SongDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const indexReqRef = useRef(0);
   const [activeTab, setActiveTab] = useState<"bms" | "raw" | "extract">("bms");
   const [selectedChartIdx, setSelectedChartIdx] = useState(0);
 
@@ -65,14 +67,17 @@ export default function App() {
 
   const runIndex = useCallback(
     async (overridePath?: string) => {
+      const reqId = ++indexReqRef.current;
       setLoadingIndex(true);
       setStatusNote("STARGAZER 트랙 번들 병렬 스캔 중...");
       try {
         const res = await invoke<IndexResponse>("load_library", {
           path: (overridePath ?? gamePath) || null,
         });
+        if (reqId !== indexReqRef.current) return;
         setIndexData(res);
         setCheckedIds(new Set());
+        setScanVersion((v) => v + 1);
         setStatusNote(
           `스캔 완료: ${res.totalSongs}곡 (${res.totalCharts}개 차트, 번들 ${res.bundleCount}개) — ${res.durationMs} ms`
         );
@@ -83,35 +88,49 @@ export default function App() {
           setDetail(null);
         }
       } catch (e) {
+        if (reqId !== indexReqRef.current) return;
         setStatusNote(`스캔 실패: ${String(e)}`);
       } finally {
-        setLoadingIndex(false);
+        if (reqId === indexReqRef.current) {
+          setLoadingIndex(false);
+        }
       }
     },
     [gamePath]
   );
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       try {
         const [defPath, ff] = await invoke<[string, string | null]>(
           "get_default_paths"
         );
+        if (cancelled) return;
         setGamePath(defPath);
         setFfmpegPath(ff);
         await runIndex(defPath);
       } catch (e) {
-        setStatusNote(`초기화 실패: ${String(e)}`);
+        if (!cancelled) {
+          setStatusNote(`초기화 실패: ${String(e)}`);
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
+      setSelectedChartIdx(0);
+      setLoadingDetail(false);
       return;
     }
     let cancelled = false;
+    setDetail(null);
+    setSelectedChartIdx(0);
     setLoadingDetail(true);
     void (async () => {
       try {
@@ -136,7 +155,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, scanVersion]);
 
   const filteredSongs = useMemo(() => {
     if (!indexData) return [];
@@ -171,7 +190,8 @@ export default function App() {
     return indexData.songs.find((s) => s.id === selectedId) ?? null;
   }, [indexData, selectedId]);
 
-  const activeChart = detail?.charts[selectedChartIdx] ?? null;
+  const activeDetail = detail && detail.id === selectedId ? detail : null;
+  const activeChart = activeDetail?.charts[selectedChartIdx] ?? null;
 
   const toggleCheck = (id: string) => {
     setCheckedIds((prev) => {
@@ -199,25 +219,33 @@ export default function App() {
   };
 
   const handleBrowseGame = async () => {
-    const picked = await open({
-      title: "Sixtar Gate: STARGAZER 게임 폴더 선택",
-      directory: true,
-      multiple: false,
-    });
-    if (typeof picked === "string" && picked) {
-      setGamePath(picked);
-      await runIndex(picked);
+    try {
+      const picked = await open({
+        title: "Sixtar Gate: STARGAZER 게임 폴더 선택",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof picked === "string" && picked) {
+        setGamePath(picked);
+        await runIndex(picked);
+      }
+    } catch (e) {
+      setStatusNote(`게임 폴더 선택 실패: ${String(e)}`);
     }
   };
 
   const handleBrowseOut = async () => {
-    const picked = await open({
-      title: "추출할 출력 폴더 선택",
-      directory: true,
-      multiple: false,
-    });
-    if (typeof picked === "string" && picked) {
-      setOutputDir(picked);
+    try {
+      const picked = await open({
+        title: "추출할 출력 폴더 선택",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof picked === "string" && picked) {
+        setOutputDir(picked);
+      }
+    } catch (e) {
+      setStatusNote(`출력 폴더 선택 실패: ${String(e)}`);
     }
   };
 
@@ -261,6 +289,7 @@ export default function App() {
   };
 
   const handleExtract = async () => {
+    if (exporting) return;
     const ids =
       checkedIds.size > 0
         ? Array.from(checkedIds)
@@ -269,6 +298,12 @@ export default function App() {
         : [];
     if (ids.length === 0) {
       setStatusNote("추출할 곡을 선택하거나 체크하세요.");
+      return;
+    }
+    const targetDir = outputDir.trim();
+    if (!targetDir) {
+      setActiveTab("extract");
+      setStatusNote("저장 폴더 경로를 입력하세요.");
       return;
     }
     setExporting(true);
@@ -285,12 +320,12 @@ export default function App() {
       };
       const res = await invoke<ExtractBatchResult>("export_songs", {
         ids,
-        outputDir,
+        outputDir: targetDir,
         options,
       });
       setLastExport(res);
       setStatusNote(
-        `추출 완료: 성공 ${res.succeeded} / 실패 ${res.failed} (${res.durationMs} ms) → ${outputDir}`
+        `추출 완료: 성공 ${res.succeeded} / 실패 ${res.failed} (${res.durationMs} ms) → ${targetDir}`
       );
     } catch (e) {
       setStatusNote(`추출 실패: ${String(e)}`);
@@ -438,8 +473,8 @@ export default function App() {
           {selectedSong && (
             <div className="detail-header">
               <div className="cover-box">
-                {detail?.coverDataUrl ? (
-                  <img src={detail.coverDataUrl} alt={selectedSong.title} />
+                {activeDetail?.coverDataUrl ? (
+                  <img src={activeDetail.coverDataUrl} alt={selectedSong.title} />
                 ) : (
                   <span>NO COVER</span>
                 )}
@@ -456,7 +491,7 @@ export default function App() {
                 <div style={{ color: "#8b9bb6", marginTop: 3, fontSize: 11 }}>
                   프로필: <code>#BMSEDITER_PROFILE stargazer</code> (Mikazuki
                   #MKV::10000)
-                  {detail ? ` · 로드 ${detail.loadMs} ms` : ""}
+                  {activeDetail ? ` · 로드 ${activeDetail.loadMs} ms` : ""}
                 </div>
               </div>
             </div>
@@ -468,7 +503,7 @@ export default function App() {
                 className={`tab-btn ${activeTab === "bms" ? "active" : ""}`}
                 onClick={() => setActiveTab("bms")}
               >
-                변환된 BMS ({detail?.charts.length ?? 0})
+                변환된 BMS ({activeDetail?.charts.length ?? 0})
               </button>
               <button
                 className={`tab-btn ${activeTab === "raw" ? "active" : ""}`}
@@ -509,13 +544,13 @@ export default function App() {
                     번들에서 Mikazuki 차트 및 자켓 로드 중...
                   </div>
                 )}
-                {!loadingDetail && detail && detail.chartErrors.length > 0 && (
+                {!loadingDetail && activeDetail && activeDetail.chartErrors.length > 0 && (
                   <div className="notice-box notice-error">
-                    {detail.chartErrors.length}개 차트를 읽지 못했습니다:
-                    {detail.chartErrors.map((err) => `\n· ${err}`).join("")}
+                    {activeDetail.chartErrors.length}개 차트를 읽지 못했습니다:
+                    {activeDetail.chartErrors.map((err) => `\n· ${err}`).join("")}
                   </div>
                 )}
-                {!loadingDetail && detail && detail.charts.length === 0 && (
+                {!loadingDetail && activeDetail && activeDetail.charts.length === 0 && (
                   <div style={{ color: "#8b9bb6", padding: 20 }}>
                     표시할 채보 데이터가 없습니다.
                   </div>
@@ -524,7 +559,7 @@ export default function App() {
                   <>
                     <div className="diff-bar">
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {detail!.charts.map((c, idx) => (
+                        {activeDetail!.charts.map((c, idx) => (
                           <button
                             key={c.name}
                             className={`pill ${
@@ -544,14 +579,19 @@ export default function App() {
                         }}
                       >
                         BPM{" "}
-                        {activeChart.initialBpm
-                          .toFixed(2)
-                          .replace(/\.?0+$/, "")}
+                        {Number.isFinite(activeChart.initialBpm)
+                          ? activeChart.initialBpm
+                              .toFixed(2)
+                              .replace(/\.?0+$/, "")
+                          : "-"}{" "}
                         {activeChart.bpmChangeCount > 0
-                          ? ` (변속 ${activeChart.bpmChangeCount}회)`
-                          : ""}{" "}
-                        · 길이 {activeChart.durationSec.toFixed(1)}초 · 레인{" "}
-                        {activeChart.laneCount} · 최대 마디 #
+                          ? `(변속 ${activeChart.bpmChangeCount}회) `
+                          : ""}
+                        · 길이{" "}
+                        {Number.isFinite(activeChart.durationSec)
+                          ? activeChart.durationSec.toFixed(1)
+                          : "-"}
+                        초 · 레인 {activeChart.laneCount} · 최대 마디 #
                         {activeChart.maxMeasure}
                       </div>
                     </div>
@@ -581,8 +621,28 @@ export default function App() {
               </>
             )}
 
-            {activeTab === "raw" && activeChart && (
-              <pre className="bms-viewer">{activeChart.rawPreviewText}</pre>
+            {activeTab === "raw" && (
+              <>
+                {loadingDetail && (
+                  <div style={{ color: "#8b9bb6" }}>
+                    번들에서 Mikazuki 차트 원문 로드 중...
+                  </div>
+                )}
+                {!loadingDetail && activeDetail && activeDetail.chartErrors.length > 0 && (
+                  <div className="notice-box notice-error">
+                    {activeDetail.chartErrors.length}개 차트를 읽지 못했습니다:
+                    {activeDetail.chartErrors.map((err) => `\n· ${err}`).join("")}
+                  </div>
+                )}
+                {!loadingDetail && activeDetail && activeDetail.charts.length === 0 && (
+                  <div style={{ color: "#8b9bb6", padding: 20 }}>
+                    표시할 채보 원문이 없습니다.
+                  </div>
+                )}
+                {!loadingDetail && activeChart && (
+                  <pre className="bms-viewer">{activeChart.rawPreviewText}</pre>
+                )}
+              </>
             )}
 
             {activeTab === "extract" && (

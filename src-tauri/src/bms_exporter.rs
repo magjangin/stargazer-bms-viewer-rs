@@ -11,12 +11,24 @@ pub struct BmsOutput {
     pub warnings: Vec<String>,
 }
 
+/// 헤더 필드의 개행·제어 문자를 공백으로 치환해 BMS 지시어 인젝션을 막는다.
+fn sanitize_header_text(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
 /// 소수점 최대 3자리까지 포맷하고 불필요한 끝 0/소수점을 제거 (`0.###` 호환)
 fn format_bpm(val: f64) -> String {
+    if !val.is_finite() || val <= 0.0 {
+        return "120".to_string();
+    }
     let s = format!("{val:.3}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
     if trimmed.is_empty() || trimmed == "-0" {
-        "0".to_string()
+        "120".to_string()
     } else {
         trimmed.to_string()
     }
@@ -96,12 +108,15 @@ fn lead_in_measures(min_beat: f64) -> f64 {
 fn chart_seconds_at(beat: f64, initial_bpm: f64, changes: &[(f64, f64)]) -> f64 {
     let mut sec = 0.0;
     let mut cur_beat = 0.0;
-    let mut cur_bpm = if initial_bpm > 0.0 {
+    let mut cur_bpm = if initial_bpm.is_finite() && initial_bpm > 0.0 {
         initial_bpm
     } else {
         120.0
     };
     for &(b, bpm) in changes {
+        if !b.is_finite() {
+            continue;
+        }
         if b >= beat {
             break;
         }
@@ -109,7 +124,7 @@ fn chart_seconds_at(beat: f64, initial_bpm: f64, changes: &[(f64, f64)]) -> f64 
             sec += (b - cur_beat) * 240.0 / cur_bpm;
             cur_beat = b;
         }
-        if bpm > 0.0 {
+        if bpm.is_finite() && bpm > 0.0 {
             cur_bpm = bpm;
         }
     }
@@ -117,8 +132,15 @@ fn chart_seconds_at(beat: f64, initial_bpm: f64, changes: &[(f64, f64)]) -> f64 
 }
 
 /// BPM 값 키 (1e-6 단위 반올림으로 부동소수 잡음만 같은 값으로 묶는다)
-fn bpm_key(bpm: f64) -> i64 {
-    (bpm * 1_000_000.0).round() as i64
+fn bpm_key(bpm: f64) -> Option<i64> {
+    if !bpm.is_finite() || bpm <= 0.0 {
+        return None;
+    }
+    let scaled = (bpm * 1_000_000.0).round();
+    if !scaled.is_finite() || scaled < 1.0 || scaled > i64::MAX as f64 {
+        return None;
+    }
+    Some(scaled as i64)
 }
 
 struct BpmTable {
@@ -133,7 +155,9 @@ impl BpmTable {
             defs: Vec::new(),
         };
         for bpm in bpms {
-            let key = bpm_key(bpm);
+            let Some(key) = bpm_key(bpm) else {
+                continue;
+            };
             if table.ids.contains_key(&key) || table.defs.len() >= MAX_BPM_IDS {
                 continue;
             }
@@ -145,7 +169,8 @@ impl BpmTable {
     }
 
     fn id_of(&self, bpm: f64) -> Option<&str> {
-        self.ids.get(&bpm_key(bpm)).map(String::as_str)
+        let key = bpm_key(bpm)?;
+        self.ids.get(&key).map(String::as_str)
     }
 }
 
@@ -176,9 +201,14 @@ struct EventGrid {
 impl EventGrid {
     /// (마디, 마디 안 위치, 1/192 마디 절대 틱)
     fn locate(beat: f64) -> (i32, f64, i64) {
-        let b = if beat.is_finite() { beat.max(0.0) } else { 0.0 };
+        let max_beat = (i32::MAX as f64) * 0.5;
+        let b = if beat.is_finite() {
+            beat.clamp(0.0, max_beat)
+        } else {
+            0.0
+        };
         let abs_tick = (b * BASE_TICKS as f64).round() as i64;
-        let measure = abs_tick.div_euclid(BASE_TICKS) as i32;
+        let measure = i32::try_from(abs_tick.div_euclid(BASE_TICKS)).unwrap_or(i32::MAX);
         let pos = (b - measure as f64).clamp(0.0, 1.0);
         (measure, pos, abs_tick)
     }
@@ -312,7 +342,12 @@ fn resolve_line(events: &[GridEvent]) -> (usize, Vec<(usize, &str)>, usize) {
 }
 
 /// 출력 경고 문구 (UI 상태줄 / 추출 로그에 표시)
-fn collect_warnings(merged: usize, dropped_bpm: usize, sync: Option<(usize, f64)>) -> Vec<String> {
+fn collect_warnings(
+    merged: usize,
+    dropped_bpm: usize,
+    invalid_bpm: usize,
+    sync: Option<(usize, f64)>,
+) -> Vec<String> {
     let mut w = Vec::new();
     if merged > 0 {
         w.push(format!(
@@ -322,6 +357,11 @@ fn collect_warnings(merged: usize, dropped_bpm: usize, sync: Option<(usize, f64)
     if dropped_bpm > 0 {
         w.push(format!(
             "BPM 값 종류가 {MAX_BPM_IDS}개를 넘어 BPM 변경 {dropped_bpm}개를 출력하지 못했습니다."
+        ));
+    }
+    if invalid_bpm > 0 {
+        w.push(format!(
+            "유효하지 않은(NaN/비양수) BPM 변경 {invalid_bpm}개를 건너뛰었습니다."
         ));
     }
     if let Some((count, max_ms)) = sync {
@@ -336,7 +376,13 @@ fn collect_warnings(merged: usize, dropped_bpm: usize, sync: Option<(usize, f64)
 
 pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
     let mut out = String::with_capacity(8192);
-    let title = title_override.unwrap_or(&chart.song_id);
+    let title = sanitize_header_text(title_override.unwrap_or(&chart.song_id));
+    let chart_name = sanitize_header_text(&chart.chart_name);
+    let initial_bpm = if chart.initial_bpm.is_finite() && chart.initial_bpm > 0.0 {
+        chart.initial_bpm
+    } else {
+        120.0
+    };
 
     // 파서 시간 모델: time_sec = #TPO 오프셋 + 차트 시간. 마디 0의 음원 시각 T0를 첫 BPM 이벤트에서 역산하고,
     // 0보다 앞선 노트가 있으면 정수 마디 리드인을 붙인다.
@@ -345,24 +391,26 @@ pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
         .iter()
         .map(|n| n.measure_beat)
         .chain(chart.bpm_events.iter().map(|e| e.measure_beat))
+        .filter(|b| b.is_finite())
         .fold(0.0_f64, f64::min);
     let lead = lead_in_measures(min_beat);
     let first = chart.bpm_events.first();
     let anchor_bpm = first
         .map(|e| e.bpm)
-        .filter(|b| *b > 0.0)
-        .unwrap_or(chart.initial_bpm);
+        .filter(|b| b.is_finite() && *b > 0.0)
+        .unwrap_or(initial_bpm);
     let t0 = first
+        .filter(|e| e.time_sec.is_finite() && e.measure_beat.is_finite())
         .map(|e| e.time_sec - e.measure_beat * 240.0 / anchor_bpm)
         .unwrap_or(0.0)
         - lead * 240.0 / anchor_bpm;
-    let offset_ms = -t0 * 1000.0;
+    let offset_ms = if t0.is_finite() { -t0 * 1000.0 } else { 0.0 };
 
     let _ = writeln!(out, "*---------------------- HEADER FIELD");
     let _ = writeln!(out, "#PLAYER 1");
-    let _ = writeln!(out, "#TITLE {} [{}]", title, chart.chart_name);
+    let _ = writeln!(out, "#TITLE {title} [{chart_name}]");
     let _ = writeln!(out, "#SUBTITLE Stargazer");
-    let _ = writeln!(out, "#BPM {}", format_bpm(chart.initial_bpm));
+    let _ = writeln!(out, "#BPM {}", format_bpm(initial_bpm));
     let _ = writeln!(out, "#BMSEDITER_PROFILE stargazer");
     if let Some(v) = format_offset_ms(offset_ms) {
         let _ = writeln!(out, "#BMSEDITER_OFFSET {v}");
@@ -383,9 +431,14 @@ pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
     let mut grid = EventGrid::default();
     let mut channel_counts: HashMap<String, usize> = HashMap::new();
     let mut dropped_bpm = 0usize;
+    let mut invalid_bpm = 0usize;
     let mut bpm_changes: Vec<(f64, f64)> = Vec::new();
 
     for ev in chart.bpm_events.iter().skip(1) {
+        if !ev.measure_beat.is_finite() || bpm_key(ev.bpm).is_none() {
+            invalid_bpm += 1;
+            continue;
+        }
         match bpm_table.id_of(ev.bpm) {
             Some(code) => {
                 grid.place(ev.measure_beat + lead, "08", code, SlotKind::Bpm);
@@ -418,9 +471,12 @@ pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
     let mut off_sync = 0usize;
     let mut max_dev_ms = 0.0_f64;
     for note in &chart.notes {
-        let chart_sec = chart_seconds_at(note.measure_beat + lead, chart.initial_bpm, &bpm_changes);
+        if !note.measure_beat.is_finite() || !note.time_sec.is_finite() {
+            continue;
+        }
+        let chart_sec = chart_seconds_at(note.measure_beat + lead, initial_bpm, &bpm_changes);
         let dev_ms = ((chart_sec - note.time_sec) * 1000.0 - offset_ms).abs();
-        if dev_ms > SYNC_WARN_MS {
+        if dev_ms.is_finite() && dev_ms > SYNC_WARN_MS {
             off_sync += 1;
             max_dev_ms = max_dev_ms.max(dev_ms);
         }
@@ -430,7 +486,7 @@ pub fn to_bms(chart: &ParsedChart, title_override: Option<&str>) -> BmsOutput {
         text: out,
         max_measure: grid.max_measure,
         channel_counts,
-        warnings: collect_warnings(merged, dropped_bpm, Some((off_sync, max_dev_ms))),
+        warnings: collect_warnings(merged, dropped_bpm, invalid_bpm, Some((off_sync, max_dev_ms))),
     }
 }
 
@@ -576,9 +632,52 @@ mod tests {
     fn bpm_keys_merge_float_noise() {
         assert_eq!(bpm_key(180.0), bpm_key(180.000_000_1));
         assert_ne!(bpm_key(180.0), bpm_key(180.001));
+        assert_eq!(bpm_key(f64::NAN), None);
+        assert_eq!(bpm_key(f64::INFINITY), None);
+        assert_eq!(bpm_key(-1.0), None);
         assert_eq!(format_offset_ms(-250.0).as_deref(), Some("-250"));
         assert_eq!(format_offset_ms(12.345_67).as_deref(), Some("12.3457"));
         assert_eq!(format_offset_ms(0.000_01), None);
+    }
+
+    #[test]
+    fn sanitizes_title_newlines_and_non_finite_chart_values() {
+        let chart = ParsedChart {
+            song_id: "sg".into(),
+            chart_name: "04_C\n#00011:01".into(),
+            initial_bpm: f64::NAN,
+            duration_sec: 1.0,
+            lane_names: vec!["UP".into()],
+            notes: vec![ParsedNote {
+                time_sec: 0.0,
+                end_time_sec: 0.0,
+                measure_beat: 1e20,
+                end_measure_beat: 1e20,
+                lane_index: 0,
+                lane_name: "UP".into(),
+                kind: crate::models::NoteKind::Tap,
+            }],
+            bpm_events: vec![
+                crate::models::BpmEvent {
+                    time_sec: f64::NAN,
+                    measure_beat: 0.0,
+                    bpm: f64::INFINITY,
+                },
+                crate::models::BpmEvent {
+                    time_sec: 0.0,
+                    measure_beat: 0.5,
+                    bpm: f64::NAN,
+                },
+            ],
+            raw_preview_text: String::new(),
+        };
+        let bms = to_bms(&chart, Some("Title\r\n#BPM 999"));
+        assert!(bms.text.contains("#TITLE Title  #BPM 999 [04_C #00011:01]\n"));
+        assert!(bms.text.contains("#BPM 120\n"));
+        assert!(!bms.text.contains("NaN"));
+        assert!(!bms.text.contains("inf"));
+        assert!(bms.max_measure >= 0);
+        assert!(bms.warnings.iter().any(|w| w.contains("유효하지 않은")));
     }
 
     #[test]

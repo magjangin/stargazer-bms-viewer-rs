@@ -11,7 +11,7 @@ C#/.NET 10 + Avalonia で作られた `stargazer-bms-viewer` を **Tauri v2 + Ru
 - `StreamingAssets\Tracks\*` バンドルから平文の `Mikazuki (#MKV::10000)` 譜面（COMET・SOLAR・NOVA）と `AudioClip (track)` 音源を読み込みます。
 - `StreamingAssets\Common\jackets` バンドルから楽曲ごとのカバーアートを PNG として取り出します。
 - 譜面を `#BMSEDITER_PROFILE stargazer` 仕様の `.bms` に戻します。
-- 楽曲の検索・フィルター（`전체`（すべて） / `음원 있음`（音源あり） / `커버 있음`（カバーアートあり））、難易度別の BMS プレビュー・コピー・保存、元の Mikazuki テキストの表示に対応しています。
+- 楽曲の検索・フィルター（`전체`（すべて） / `음원 있음`（音源あり） / `커버 있음`（カバーアートあり） / `Lv.9+ 포함`（Lv.9+ を含む））、難易度別の BMS プレビュー・コピー・保存、元の Mikazuki テキストの表示に対応しています。
 - チェックした楽曲を一括で抽出します。音源形式（`ogg` / `mp3` / `wav` / `flac`）と含める項目（`커버 PNG`（カバーアート PNG）、`전 난이도 BMS`（全難易度の BMS）、`info.json`、`음원 태그·커버 임베딩`（音源タグ・カバーアートの埋め込み）、`한 폴더에 평탄 저장`（1 つのフォルダにフラットに保存））を選べます。
 
 ## BMS 変換仕様

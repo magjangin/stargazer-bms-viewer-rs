@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -29,19 +30,15 @@ static JACKETS_BUNDLE_CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<UnityBundle>)>>
 
 fn open_cached_bundle(path: &Path) -> Result<Arc<UnityBundle>, String> {
     let cache = JACKETS_BUNDLE_CACHE.get_or_init(|| Mutex::new(None));
-    {
-        let guard = cache.lock().unwrap();
-        if let Some((ref cached_path, ref arc)) = *guard {
-            if cached_path == path {
-                return Ok(Arc::clone(arc));
-            }
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ref cached_path, ref arc)) = *guard {
+        if cached_path == path {
+            return Ok(Arc::clone(arc));
         }
     }
+    // 캐시 미스 시 락을 유지해 180MB 자켓 번들이 동시에 두 번 로드되는 것을 막는다.
     let loaded = Arc::new(UnityBundle::open(path)?);
-    {
-        let mut guard = cache.lock().unwrap();
-        *guard = Some((path.to_path_buf(), Arc::clone(&loaded)));
-    }
+    *guard = Some((path.to_path_buf(), Arc::clone(&loaded)));
     Ok(loaded)
 }
 
@@ -120,37 +117,35 @@ pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> O
 
     let obj = chosen_obj?;
     let tex = sf.read_object(obj).ok()?;
-    let width = tex.get("m_Width").and_then(AssetValue::as_i64)? as usize;
-    let height = tex.get("m_Height").and_then(AssetValue::as_i64)? as usize;
+    let width = usize::try_from(tex.get("m_Width").and_then(AssetValue::as_i64)?).ok()?;
+    let height = usize::try_from(tex.get("m_Height").and_then(AssetValue::as_i64)?).ok()?;
+    let width_u32 = u32::try_from(width).ok()?;
+    let height_u32 = u32::try_from(height).ok()?;
     if width == 0 || height == 0 {
         return None;
     }
-    let fmt = tex.get("m_TextureFormat").and_then(AssetValue::as_i64)? as i32;
+    let fmt = i32::try_from(tex.get("m_TextureFormat").and_then(AssetValue::as_i64)?).ok()?;
 
-    let mut img_bytes = tex
+    let inline_bytes = tex
         .get("image data")
         .and_then(AssetValue::as_bytes)
-        .map(|b| b.to_vec())
-        .unwrap_or_default();
+        .filter(|b| !b.is_empty());
 
-    if img_bytes.is_empty() {
-        if let Some(sd) = tex.get("m_StreamData") {
-            let offset = sd.get("offset").and_then(AssetValue::as_u64).unwrap_or(0);
-            let size = sd.get("size").and_then(AssetValue::as_u64).unwrap_or(0);
-            let path = sd.get("path").and_then(AssetValue::as_str).unwrap_or("");
-            if size > 0 {
-                if let Some(res) = bundle.find_resource_bytes(path, offset, size) {
-                    img_bytes = res.to_vec();
-                }
-            }
+    let img_bytes: &[u8] = if let Some(b) = inline_bytes {
+        b
+    } else {
+        let sd = tex.get("m_StreamData")?;
+        let offset = sd.get("offset").and_then(AssetValue::as_u64).unwrap_or(0);
+        let size = sd.get("size").and_then(AssetValue::as_u64).unwrap_or(0);
+        let path = sd.get("path").and_then(AssetValue::as_str).unwrap_or("");
+        if size == 0 {
+            return None;
         }
-    }
-    if img_bytes.is_empty() {
-        return None;
-    }
+        bundle.find_resource_bytes(path, offset, size)?
+    };
 
-    let rgba = decode_unity_texture(&img_bytes, width, height, fmt)?;
-    encode_flipped_png(&rgba, width as u32, height as u32)
+    let rgba = decode_unity_texture(img_bytes, width, height, fmt)?;
+    encode_flipped_png(&rgba, width_u32, height_u32)
 }
 
 pub fn cover_to_data_url(png_bytes: &[u8]) -> String {
@@ -170,95 +165,104 @@ fn u32_bgra_to_rgba(pixels: &[u32]) -> Vec<u8> {
     out
 }
 
+fn decode_block_texture<E>(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    bytes_per_block: usize,
+    decoder: impl FnOnce(&[u8], usize, usize, &mut [u32]) -> Result<(), E>,
+) -> Option<Vec<u8>> {
+    // 거대한 손상 치수로 할당을 시도하기 전에 최소 압축 블록 바이트 수를 검증한다.
+    let min_bytes = w
+        .div_ceil(4)
+        .checked_mul(h.div_ceil(4))?
+        .checked_mul(bytes_per_block)?;
+    if data.len() < min_bytes {
+        return None;
+    }
+    let count = w.checked_mul(h)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(count).ok()?;
+    buf.resize(count, 0u32);
+    decoder(data, w, h, &mut buf).ok()?;
+    Some(u32_bgra_to_rgba(&buf))
+}
+
 fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec<u8>> {
     let count = w.checked_mul(h)?;
     match fmt {
         // RGB24
         3 => {
-            if data.len() < count * 3 {
+            let need = count.checked_mul(3)?;
+            if data.len() < need {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for chunk in data[..count * 3].chunks_exact(3) {
+            let out_len = count.checked_mul(4)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(out_len).ok()?;
+            for chunk in data[..need].chunks_exact(3) {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             Some(out)
         }
         // RGBA32
         4 => {
-            if data.len() < count * 4 {
+            let need = count.checked_mul(4)?;
+            if data.len() < need {
                 return None;
             }
-            Some(data[..count * 4].to_vec())
+            Some(data[..need].to_vec())
         }
         // ARGB32
         5 => {
-            if data.len() < count * 4 {
+            let need = count.checked_mul(4)?;
+            if data.len() < need {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for c in data[..count * 4].chunks_exact(4) {
+            let mut out = Vec::new();
+            out.try_reserve_exact(need).ok()?;
+            for c in data[..need].chunks_exact(4) {
                 out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
             }
             Some(out)
         }
         // BGRA32
         14 => {
-            if data.len() < count * 4 {
+            let need = count.checked_mul(4)?;
+            if data.len() < need {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for c in data[..count * 4].chunks_exact(4) {
+            let mut out = Vec::new();
+            out.try_reserve_exact(need).ok()?;
+            for c in data[..need].chunks_exact(4) {
                 out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             Some(out)
         }
         // DXT1 (BC1)
-        10 => {
-            let mut buf = vec![0u32; count];
-            texture2ddecoder::decode_bc1(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
-        }
+        10 => decode_block_texture(data, w, h, 8, texture2ddecoder::decode_bc1),
         // DXT5 (BC3)
-        12 => {
-            let mut buf = vec![0u32; count];
-            texture2ddecoder::decode_bc3(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
-        }
+        12 => decode_block_texture(data, w, h, 16, texture2ddecoder::decode_bc3),
         // BC7
-        25 => {
-            let mut buf = vec![0u32; count];
-            texture2ddecoder::decode_bc7(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
-        }
+        25 => decode_block_texture(data, w, h, 16, texture2ddecoder::decode_bc7),
         // ETC_RGB4
-        34 => {
-            let mut buf = vec![0u32; count];
-            texture2ddecoder::decode_etc1(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
-        }
+        34 => decode_block_texture(data, w, h, 8, texture2ddecoder::decode_etc1),
         // ETC2_RGB
-        45 => {
-            let mut buf = vec![0u32; count];
-            texture2ddecoder::decode_etc2_rgb(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
-        }
+        45 => decode_block_texture(data, w, h, 8, texture2ddecoder::decode_etc2_rgb),
         // ETC2_RGBA8
-        47 => {
-            let mut buf = vec![0u32; count];
-            texture2ddecoder::decode_etc2_rgba8(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
-        }
+        47 => decode_block_texture(data, w, h, 16, texture2ddecoder::decode_etc2_rgba8),
         _ => None,
     }
 }
 
 fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let row_bytes = (width as usize) * 4;
-    if rgba.len() < row_bytes * (height as usize) {
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let total_bytes = row_bytes.checked_mul(height as usize)?;
+    if rgba.len() < total_bytes {
         return None;
     }
-    let mut flipped = Vec::with_capacity(rgba.len());
+    let mut flipped = Vec::new();
+    flipped.try_reserve_exact(total_bytes).ok()?;
     for y in (0..height as usize).rev() {
         let start = y * row_bytes;
         flipped.extend_from_slice(&rgba[start..start + row_bytes]);
@@ -274,9 +278,8 @@ fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// 번들에서 AudioClip FSB5 원시 데이터 추출 (`m_Resource` 우선 + 인라인 `m_AudioData` 폴백)
-pub fn extract_audio_fsb(bundle_path: &Path, preferred_asset: Option<&str>) -> Option<Vec<u8>> {
-    let bundle = UnityBundle::open(bundle_path).ok()?;
+/// 이미 열린 번들에서 AudioClip FSB5 원시 데이터 추출 (`m_Resource` 우선 + 인라인 `m_AudioData` 폴백)
+fn extract_audio_fsb_from_bundle(bundle: &UnityBundle, preferred_asset: Option<&str>) -> Option<Vec<u8>> {
     let entry = bundle.main_assets_entry()?;
     let bytes = bundle.entry_bytes(entry)?;
     let sf = SerializedFile::parse(bytes).ok()?;
@@ -329,6 +332,13 @@ pub fn extract_audio_fsb(bundle_path: &Path, preferred_asset: Option<&str>) -> O
     }
 
     None
+}
+
+/// 번들에서 AudioClip FSB5 원시 데이터 추출 (`m_Resource` 우선 + 인라인 `m_AudioData` 폴백)
+#[cfg(test)]
+pub fn extract_audio_fsb(bundle_path: &Path, preferred_asset: Option<&str>) -> Option<Vec<u8>> {
+    let bundle = UnityBundle::open(bundle_path).ok()?;
+    extract_audio_fsb_from_bundle(&bundle, preferred_asset)
 }
 
 fn convert_fsb_with_ffmpeg(
@@ -474,21 +484,31 @@ fn write_audio_formats(
     formats: &[String],
     tag_song: Option<&SongEntry>,
     cover_png: Option<&[u8]>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<String>), String> {
     let temp_fsb = unique_temp_path("fsb");
     fs::write(&temp_fsb, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
 
     let mut written = Vec::new();
+    let mut tag_warnings = Vec::new();
+    let mut seen_formats = HashSet::new();
     let res: Result<(), String> = (|| {
         for fmt in formats {
             let f = fmt.trim().to_ascii_lowercase();
             if !matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") {
                 continue;
             }
-            let out_path = PathBuf::from(format!("{}.{}", out_base.display(), f));
+            if !seen_formats.insert(f.clone()) {
+                continue;
+            }
+            let mut os = OsString::from(out_base.as_os_str());
+            os.push(".");
+            os.push(&f);
+            let out_path = PathBuf::from(os);
             convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, &f)?;
             if let Some(song) = tag_song {
-                let _ = embed_audio_tags(&out_path, song, cover_png);
+                if let Err(e) = embed_audio_tags(&out_path, song, cover_png) {
+                    tag_warnings.push(format!("음원 태그 임베딩 실패 ({f}): {e}"));
+                }
             }
             written.push(out_path.to_string_lossy().to_string());
         }
@@ -497,7 +517,7 @@ fn write_audio_formats(
 
     let _ = fs::remove_file(&temp_fsb);
     res?;
-    Ok(written)
+    Ok((written, tag_warnings))
 }
 
 fn export_single_song(
@@ -531,7 +551,7 @@ fn export_single_song(
         )
     };
 
-    let created_dir = !dir.exists();
+    let created_dir = !options.flat_layout && !dir.exists();
     if let Err(e) = fs::create_dir_all(&dir) {
         return SongExportResult {
             id: song.id.clone(),
@@ -553,8 +573,9 @@ fn export_single_song(
         if options.include_cover {
             if let Some(ref png_bytes) = cover_png {
                 let p = dir.join(&cover_name);
-                if fs::write(&p, png_bytes).is_ok() {
-                    exported_files.push(p.to_string_lossy().to_string());
+                match fs::write(&p, png_bytes) {
+                    Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
+                    Err(e) => warnings.push(format!("커버 PNG 저장 실패: {e}")),
                 }
             } else {
                 warnings.push("커버 이미지를 찾지 못했습니다.".into());
@@ -562,10 +583,21 @@ fn export_single_song(
         }
     }
 
+    // 음원과 차트가 같은 트랙 번들에 들어 있으면 1회만 열고 재사용한다.
+    let need_audio = !options.formats.is_empty();
+    let need_charts = options.include_bms || options.include_info;
+    let opened_audio_bundle = if need_audio {
+        song.audio_bundle_path
+            .as_deref()
+            .and_then(|ab| UnityBundle::open(Path::new(ab)).ok().map(|b| (ab, b)))
+    } else {
+        None
+    };
+
     // 2. 음원 (AudioClip FSB5 → FFmpeg)
-    if !options.formats.is_empty() {
-        if let Some(ab) = song.audio_bundle_path.as_deref() {
-            if let Some(fsb) = extract_audio_fsb(Path::new(ab), song.audio_asset_name.as_deref()) {
+    if need_audio {
+        if let Some((_, ref bundle)) = opened_audio_bundle {
+            if let Some(fsb) = extract_audio_fsb_from_bundle(bundle, song.audio_asset_name.as_deref()) {
                 if let Some(ff) = ffmpeg {
                     match write_audio_formats(
                         &fsb,
@@ -575,7 +607,10 @@ fn export_single_song(
                         if options.embed_tags { Some(song) } else { None },
                         cover_png.as_deref(),
                     ) {
-                        Ok(files) => exported_files.extend(files),
+                        Ok((files, tag_warnings)) => {
+                            exported_files.extend(files);
+                            warnings.extend(tag_warnings);
+                        }
                         Err(e) => warnings.push(e),
                     }
                 } else {
@@ -584,6 +619,8 @@ fn export_single_song(
             } else {
                 warnings.push("AudioClip FSB5 데이터를 추출하지 못했습니다.".into());
             }
+        } else if song.audio_bundle_path.is_some() {
+            warnings.push("AudioClip 번들을 열지 못했습니다.".into());
         } else {
             warnings.push("매칭되는 AudioClip 번들이 없습니다.".into());
         }
@@ -591,10 +628,51 @@ fn export_single_song(
 
     // 3. 전 난이도 BMS
     let mut chart_meta = Vec::new();
-    if options.include_bms || options.include_info {
+    if need_charts && !song.charts.is_empty() {
+        let mut chart_results: Vec<Option<Result<crate::models::ParsedChart, String>>> =
+            (0..song.charts.len()).map(|_| None).collect();
+        let mut remaining_indices = Vec::new();
+        let mut remaining_slots = Vec::new();
+
+        if let Some((audio_bp, ref bundle)) = opened_audio_bundle {
+            let matching: Vec<(usize, &crate::models::ChartSlot)> = song
+                .charts
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.bundle_path == audio_bp)
+                .collect();
+            if !matching.is_empty() {
+                for (idx, res) in bundle_scanner::read_charts_from_bundle(bundle, song, &matching) {
+                    chart_results[idx] = Some(res);
+                }
+            }
+            for (idx, slot) in song.charts.iter().enumerate() {
+                if chart_results[idx].is_none() {
+                    remaining_indices.push(idx);
+                    remaining_slots.push(slot.clone());
+                }
+            }
+        } else {
+            for (idx, slot) in song.charts.iter().enumerate() {
+                remaining_indices.push(idx);
+                remaining_slots.push(slot.clone());
+            }
+        }
+
+        if !remaining_slots.is_empty() {
+            for (orig_idx, res) in remaining_indices
+                .into_iter()
+                .zip(bundle_scanner::load_charts(song, &remaining_slots))
+            {
+                chart_results[orig_idx] = Some(res);
+            }
+        }
+
         let mut used = HashSet::new();
-        for slot in &song.charts {
-            match bundle_scanner::load_chart(song, slot) {
+        for (slot, res_opt) in song.charts.iter().zip(chart_results) {
+            let res = res_opt
+                .unwrap_or_else(|| Err("차트 로드 결과가 누락되었습니다.".to_string()));
+            match res {
                 Ok(chart) => {
                     let bms_out = bms_exporter::to_bms(&chart, Some(&song.title));
                     warnings.extend(
@@ -612,9 +690,14 @@ fn export_single_song(
                             dup += 1;
                         }
                         let p = dir.join(&candidate);
-                        if fs::write(&p, bms_out.text.as_bytes()).is_ok() {
-                            exported_files.push(p.to_string_lossy().to_string());
-                            bms_count += 1;
+                        match fs::write(&p, bms_out.text.as_bytes()) {
+                            Ok(()) => {
+                                exported_files.push(p.to_string_lossy().to_string());
+                                bms_count += 1;
+                            }
+                            Err(e) => {
+                                warnings.push(format!("차트 '{}' BMS 저장 실패: {e}", slot.name));
+                            }
                         }
                     }
                     chart_meta.push(serde_json::json!({
@@ -634,7 +717,12 @@ fn export_single_song(
         }
     }
 
-    if exported_files.is_empty() {
+    let info_only_requested = options.include_info
+        && !options.include_bms
+        && !options.include_cover
+        && options.formats.is_empty();
+
+    if exported_files.is_empty() && !info_only_requested {
         if created_dir {
             let _ = fs::remove_dir(&dir);
         }
@@ -662,12 +750,35 @@ fn export_single_song(
             "hasAudio": song.has_audio,
             "charts": chart_meta,
         });
-        if let Ok(json) = serde_json::to_string_pretty(&info_obj) {
-            let p = dir.join(&info_name);
-            if fs::write(&p, json.as_bytes()).is_ok() {
-                exported_files.push(p.to_string_lossy().to_string());
+        match serde_json::to_string_pretty(&info_obj) {
+            Ok(json) => {
+                let p = dir.join(&info_name);
+                match fs::write(&p, json.as_bytes()) {
+                    Ok(()) => exported_files.push(p.to_string_lossy().to_string()),
+                    Err(e) => warnings.push(format!("info.json 저장 실패: {e}")),
+                }
             }
+            Err(e) => warnings.push(format!("info.json 직렬화 실패: {e}")),
         }
+    }
+
+    if exported_files.is_empty() {
+        if created_dir {
+            let _ = fs::remove_dir(&dir);
+        }
+        return SongExportResult {
+            id: song.id.clone(),
+            title: song.title.clone(),
+            output_dir: dir.to_string_lossy().to_string(),
+            exported_files,
+            bms_count: 0,
+            warnings: warnings.clone(),
+            error: Some(if warnings.is_empty() {
+                "추출할 파일이 없습니다.".into()
+            } else {
+                warnings.join("; ")
+            }),
+        };
     }
 
     SongExportResult {
@@ -750,5 +861,14 @@ mod tests {
         assert_eq!(sanitize_file_name("  trailing. . "), "trailing");
         assert_eq!(sanitize_file_name("..."), "untitled");
         assert_eq!(sanitize_file_name(&"가".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn texture_decode_and_png_reject_overflow_and_short_data() {
+        assert!(decode_unity_texture(&[0u8; 4], usize::MAX, 2, 4).is_none());
+        assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 10).is_none());
+        assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 25).is_none());
+        assert!(encode_flipped_png(&[0u8; 4], u32::MAX, 2).is_none());
+        assert!(encode_flipped_png(&[0u8; 12], 2, 2).is_none());
     }
 }

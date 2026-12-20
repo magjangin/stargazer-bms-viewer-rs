@@ -11,7 +11,7 @@ It is a port of `stargazer-bms-viewer` (built with C#/.NET 10 + Avalonia) to **T
 - Reads plain-text `Mikazuki (#MKV::10000)` charts (COMET · SOLAR · NOVA) and `AudioClip (track)` audio from the `StreamingAssets\Tracks\*` bundles.
 - Extracts each song's cover art as PNG from the `StreamingAssets\Common\jackets` bundle.
 - Converts charts back to `.bms` in the `#BMSEDITER_PROFILE stargazer` format.
-- Supports song search and filters (`전체` (All) / `음원 있음` (Has audio) / `커버 있음` (Has cover)), per-difficulty BMS preview, copy and save, and viewing the original Mikazuki text.
+- Supports song search and filters (`전체` (All) / `음원 있음` (Has audio) / `커버 있음` (Has cover) / `Lv.9+ 포함` (Includes Lv.9+)), per-difficulty BMS preview, copy and save, and viewing the original Mikazuki text.
 - Extracts all checked songs at once. You can choose the audio format (`ogg` / `mp3` / `wav` / `flac`) and what to include: `커버 PNG` (cover PNG), `전 난이도 BMS` (BMS for all difficulties), `info.json`, `음원 태그·커버 임베딩` (audio tags and embedded cover art), and `한 폴더에 평탄 저장` (save flat into one folder).
 
 ## BMS Conversion Format

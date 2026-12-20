@@ -349,7 +349,13 @@ impl UnityBundle {
         if format_ver >= 7 {
             let rem = r.pos & 15;
             if rem != 0 {
-                r.pos += 16 - rem;
+                r.pos = r
+                    .pos
+                    .checked_add(16 - rem)
+                    .ok_or("번들 헤더 정렬 오프셋 오버플로")?;
+                if r.pos > raw.len() {
+                    return Err("번들 헤더가 잘렸습니다.".into());
+                }
             }
         }
 
@@ -361,9 +367,15 @@ impl UnityBundle {
             if raw.len() < comp_info_size {
                 return Err("번들 블록 정보 영역이 잘렸습니다.".into());
             }
-            (&raw[raw.len() - comp_info_size..], header_end)
+            let info_start = raw.len() - comp_info_size;
+            if info_start < header_end {
+                return Err("번들 블록 정보가 헤더와 겹칩니다.".into());
+            }
+            (&raw[info_start..], header_end)
         } else {
-            let end = header_end + comp_info_size;
+            let end = header_end
+                .checked_add(comp_info_size)
+                .ok_or("번들 헤더 블록 정보 오프셋 오버플로")?;
             if end > raw.len() {
                 return Err("번들 헤더 블록 정보가 잘렸습니다.".into());
             }
@@ -380,7 +392,9 @@ impl UnityBundle {
             let u_sz = ir.read_u32()? as usize;
             let c_sz = ir.read_u32()? as usize;
             let b_flags = ir.read_u16()?;
-            total_uncomp += u_sz;
+            total_uncomp = total_uncomp
+                .checked_add(u_sz)
+                .ok_or("번들 압축 해제 총 크기 오버플로")?;
             blocks.push((u_sz, c_sz, (b_flags & 0x3F) as u32));
         }
 
@@ -401,8 +415,10 @@ impl UnityBundle {
                     let l = e.name.to_ascii_lowercase();
                     !l.ends_with(".ress") && !l.ends_with(".resource")
                 })
-                .map(|e| (e.offset + e.size) as usize)
+                .and_then(|e| e.offset.checked_add(e.size))
+                .and_then(|end| usize::try_from(end).ok())
                 .unwrap_or(total_uncomp)
+                .min(total_uncomp)
         } else {
             total_uncomp
         };
@@ -414,28 +430,38 @@ impl UnityBundle {
         if (flags & 0x200) != 0 {
             let rem = cur & 15;
             if rem != 0 {
-                cur += 16 - rem;
+                cur = cur
+                    .checked_add(16 - rem)
+                    .ok_or("번들 블록 정렬 오프셋 오버플로")?;
             }
         }
         for (u_sz, c_sz, b_comp) in blocks {
             if data.len() >= needed_end {
                 break;
             }
-            if cur + c_sz > raw.len() {
+            let block_end = cur
+                .checked_add(c_sz)
+                .ok_or("번들 데이터 블록 오프셋 오버플로")?;
+            if block_end > raw.len() {
                 return Err("번들 데이터 블록이 잘렸습니다.".into());
             }
-            let slice = &raw[cur..cur + c_sz];
-            cur += c_sz;
-            let decomp = decompress_block(slice, u_sz, b_comp)?;
-            data.extend_from_slice(&decomp);
+            let slice = &raw[cur..block_end];
+            cur = block_end;
+            if b_comp == 0 {
+                data.extend_from_slice(slice);
+            } else {
+                let decomp = decompress_block(slice, u_sz, b_comp)?;
+                data.extend_from_slice(&decomp);
+            }
         }
 
         Ok(Self { data, entries })
     }
 
     pub fn entry_bytes(&self, entry: &BundleEntry) -> Option<&[u8]> {
-        let start = entry.offset as usize;
-        let end = start.checked_add(entry.size as usize)?;
+        let start = usize::try_from(entry.offset).ok()?;
+        let size = usize::try_from(entry.size).ok()?;
+        let end = start.checked_add(size)?;
         if end <= self.data.len() {
             Some(&self.data[start..end])
         } else {
@@ -456,25 +482,27 @@ impl UnityBundle {
         let file_name = source_path
             .rsplit(['/', '\\'])
             .next()
-            .unwrap_or(source_path);
-        let entry = self
-            .entries
-            .iter()
-            .find(|e| {
+            .unwrap_or(source_path)
+            .trim();
+        let entry = if !file_name.is_empty() {
+            let file_lower = file_name.to_ascii_lowercase();
+            self.entries.iter().find(|e| {
                 e.name.eq_ignore_ascii_case(file_name)
-                    || e.name
-                        .to_ascii_lowercase()
-                        .ends_with(&file_name.to_ascii_lowercase())
+                    || e.name.to_ascii_lowercase().ends_with(&file_lower)
             })
-            .or_else(|| {
-                self.entries.iter().find(|e| {
-                    let l = e.name.to_ascii_lowercase();
-                    l.ends_with(".ress") || l.ends_with(".resource")
-                })
-            })?;
+        } else {
+            None
+        }
+        .or_else(|| {
+            self.entries.iter().find(|e| {
+                let l = e.name.to_ascii_lowercase();
+                l.ends_with(".ress") || l.ends_with(".resource")
+            })
+        })?;
         let base = self.entry_bytes(entry)?;
-        let start = offset as usize;
-        let end = start.checked_add(size as usize)?;
+        let start = usize::try_from(offset).ok()?;
+        let len = usize::try_from(size).ok()?;
+        let end = start.checked_add(len)?;
         if end <= base.len() {
             Some(&base[start..end])
         } else {
@@ -538,8 +566,8 @@ impl AssetValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             AssetValue::Int(v) => Some(*v),
-            AssetValue::UInt(v) => Some(*v as i64),
-            AssetValue::Float(v) => Some(*v as i64),
+            AssetValue::UInt(v) => i64::try_from(*v).ok(),
+            AssetValue::Float(v) if v.is_finite() => Some(*v as i64),
             _ => None,
         }
     }
@@ -604,7 +632,8 @@ impl<'a> SerializedFile<'a> {
         if version >= 22 {
             let _meta_size_64 = r.read_u32()?;
             let _file_size_64 = r.read_u64()?;
-            data_offset = r.read_u64()? as usize;
+            data_offset = usize::try_from(r.read_u64()?)
+                .map_err(|_| "SerializedFile data_offset 오버플로")?;
             let _unk = r.read_i64()?;
         }
 
@@ -665,17 +694,26 @@ impl<'a> SerializedFile<'a> {
         for _ in 0..obj_count {
             r.align4();
             let path_id = r.read_i64()?;
-            let byte_start = if version >= 22 {
-                r.read_u64()? as usize
+            let rel_start = if version >= 22 {
+                usize::try_from(r.read_u64()?)
+                    .map_err(|_| "오브젝트 byte_start 오버플로")?
             } else {
                 r.read_u32()? as usize
             };
             let byte_size = r.read_u32()? as usize;
-            let type_id = r.read_i32()? as usize;
+            let raw_type_id = r.read_i32()?;
+            let type_id = if raw_type_id >= 0 {
+                raw_type_id as usize
+            } else {
+                usize::MAX
+            };
             let class_id = types.get(type_id).map(|t| t.class_id).unwrap_or(0);
+            let byte_start = data_offset
+                .checked_add(rel_start)
+                .ok_or("오브젝트 시작 오프셋 오버플로")?;
             objects.push(ObjectInfo {
                 path_id,
-                byte_start: data_offset + byte_start,
+                byte_start,
                 byte_size,
                 type_id,
                 class_id,
@@ -704,7 +742,7 @@ impl<'a> SerializedFile<'a> {
         if let Some(first_child) = stype.nodes.get(1) {
             if first_child.field_name == "m_Name" && first_child.type_name == "string" {
                 let mut r = BinReader::new(&self.data[obj.byte_start..end], self.big_endian);
-                let len = r.read_i32().ok()?.max(0) as usize;
+                let len = r.read_count_i32(1, "m_Name").ok()?;
                 let bytes = r.read_bytes(len).ok()?;
                 return Some(String::from_utf8_lossy(bytes).to_string());
             }
@@ -732,10 +770,12 @@ impl<'a> SerializedFile<'a> {
         }
         let slice = &self.data[obj.byte_start..end];
         let mut r = BinReader::new(slice, self.big_endian);
-        let (val, _) = read_node(&mut r, &stype.nodes, 0)?;
+        let (val, _) = read_node(&mut r, &stype.nodes, 0, 0)?;
         Ok(val)
     }
 }
+
+const MAX_TYPE_TREE_DEPTH: usize = 64;
 
 fn subtree_end(nodes: &[TypeTreeNode], start: usize) -> usize {
     let base_level = nodes[start].level;
@@ -750,7 +790,13 @@ fn read_node(
     r: &mut BinReader<'_>,
     nodes: &[TypeTreeNode],
     idx: usize,
+    depth: usize,
 ) -> Result<(AssetValue, usize), String> {
+    if depth > MAX_TYPE_TREE_DEPTH {
+        return Err(format!(
+            "TypeTree 중첩 깊이가 한도({MAX_TYPE_TREE_DEPTH})를 초과했습니다."
+        ));
+    }
     let node = &nodes[idx];
     let end = subtree_end(nodes, idx);
     let align = (node.meta_flag & 0x4000) != 0;
@@ -768,19 +814,23 @@ fn read_node(
         "double" => AssetValue::Float(r.read_f64()?),
         "bool" => AssetValue::Bool(r.read_u8()? != 0),
         "string" => {
-            let len = r.read_i32()?.max(0) as usize;
+            let len = r.read_count_i32(1, "string")?;
             let bytes = r.read_bytes(len)?;
             let s = String::from_utf8_lossy(bytes).to_string();
             r.align4();
             AssetValue::String(s)
         }
         "TypelessData" => {
-            let len = r.read_i32()?.max(0) as usize;
+            let len = r.read_count_i32(1, "TypelessData")?;
             let bytes = r.read_bytes(len)?.to_vec();
             AssetValue::Bytes(bytes)
         }
         "Array" => {
-            let len = r.read_i32()?.max(0) as usize;
+            let raw_len = r.read_i32()?;
+            if raw_len < 0 {
+                return Err(format!("Array 개수가 음수입니다: {raw_len}"));
+            }
+            let len = raw_len as usize;
             let elem_idx = idx + 2;
             if elem_idx < end {
                 let elem_type = nodes[elem_idx].type_name.as_str();
@@ -792,8 +842,14 @@ fn read_node(
                     return Ok((AssetValue::Bytes(bytes), end));
                 }
                 let mut items = Vec::with_capacity(len.min(65536));
-                for _ in 0..len {
-                    let (v, _) = read_node(r, nodes, elem_idx)?;
+                for i in 0..len {
+                    let before = r.pos;
+                    let (v, _) = read_node(r, nodes, elem_idx, depth + 1)?;
+                    if i == 0 && r.pos == before && len > 1024 {
+                        return Err(format!(
+                            "0바이트 배열 요소가 과도하게 반복됩니다: {len}"
+                        ));
+                    }
                     items.push(v);
                 }
                 AssetValue::Array(items)
@@ -806,7 +862,7 @@ fn read_node(
             let mut c = idx + 1;
             while c < end {
                 let child_name = nodes[c].field_name.clone();
-                let (cv, next_c) = read_node(r, nodes, c)?;
+                let (cv, next_c) = read_node(r, nodes, c, depth + 1)?;
                 map.insert(child_name, cv);
                 c = next_c;
             }
@@ -858,5 +914,54 @@ mod lzma_block_tests {
         assert_eq!(r.read_count_i32(4, "test"), Ok(1));
         let mut r = BinReader::new(&[1, 2, 3], false);
         assert!(r.read_bytes(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn find_resource_bytes_ignores_empty_source_and_guards_depth_and_zero_size_array() {
+        let bundle = UnityBundle {
+            data: b"ASSETS_DATA_RESS_DATA".to_vec(),
+            entries: vec![
+                BundleEntry {
+                    name: "CAB-test".into(),
+                    offset: 0,
+                    size: 12,
+                },
+                BundleEntry {
+                    name: "CAB-test.resS".into(),
+                    offset: 12,
+                    size: 9,
+                },
+            ],
+        };
+        assert_eq!(bundle.find_resource_bytes("", 0, 9), Some(&b"RESS_DATA"[..]));
+        assert_eq!(bundle.find_resource_bytes("missing.resS", 0, 9), Some(&b"RESS_DATA"[..]));
+
+        // 0바이트 요소가 과도하게 반복되는 Array 차단
+        let nodes = vec![
+            TypeTreeNode { level: 0, type_name: "Array".into(), field_name: "Array".into(), meta_flag: 0 },
+            TypeTreeNode { level: 1, type_name: "int".into(), field_name: "size".into(), meta_flag: 0 },
+            TypeTreeNode { level: 1, type_name: "Empty".into(), field_name: "data".into(), meta_flag: 0 },
+        ];
+        let len_bytes = 10_000i32.to_le_bytes();
+        let mut r = BinReader::new(&len_bytes, false);
+        assert!(read_node(&mut r, &nodes, 0, 0).is_err());
+
+        // 깊이 제한 초과 차단
+        let mut r = BinReader::new(&[], false);
+        assert!(read_node(&mut r, &nodes, 0, MAX_TYPE_TREE_DEPTH + 1).is_err());
+
+        // info_at_end + header 겹침 거부
+        let mut raw = b"UnityFS\0".to_vec();
+        raw.extend_from_slice(&7u32.to_be_bytes());
+        raw.extend_from_slice(b"5.x.x\x002021.3.0f1\0");
+        raw.extend_from_slice(&32i64.to_be_bytes());
+        raw.extend_from_slice(&100u32.to_be_bytes()); // comp_info_size > raw.len()
+        raw.extend_from_slice(&100u32.to_be_bytes());
+        raw.extend_from_slice(&0x80u32.to_be_bytes());
+        assert!(UnityBundle::from_bytes_inner(&raw, false).is_err());
+
+        // Float NaN -> as_i64() None
+        assert_eq!(AssetValue::Float(f64::NAN).as_i64(), None);
+        assert_eq!(AssetValue::UInt(u64::MAX).as_i64(), None);
     }
 }
