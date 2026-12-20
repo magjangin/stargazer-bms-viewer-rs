@@ -4,7 +4,7 @@
 기존 C#/.NET 10 + Avalonia 버전(`H:\source\repos\stargazer-bms-viewer`)을 Rust 네이티브 UnityFS/Mikazuki 파서와 Tauri v2 경량 데스크톱 앱으로 완전 이식한 버전이다.
 
 ## 대상 게임 및 데이터 경로
-- **대상 게임:** Sixtar Gate: STARGAZER (Unity)
+- **대상 게임:** Sixtar Gate: STARGAZER (Steam App ID `3446490`, Build `21205351`, LastUpdated `2026-01-10`, `AutoUpdateBehavior=0` 미고정; Unity)
 - **기본 설치 경로:** `H:\steam\steamapps\common\Sixtar Gate STARGAZER`
 - **트랙 번들:** `Sixtar Gate STARGAZER_Data\StreamingAssets\Tracks\*` (확장자 없는 번들 파일, `Tracks` AssetBundleManifest 제외)
   - 평문 `Mikazuki (#MKV::10000)` `TextAsset` 차트 (`01_C`~`04_C` COMET, `03_S`~`07_S` SOLAR, `06_V`~`10_V` NOVA)
