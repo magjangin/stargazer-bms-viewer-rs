@@ -25,8 +25,10 @@ use crate::unity_bundle::{
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+type CachedBundle = Option<(PathBuf, Arc<UnityBundle>)>;
+
 /// 공용 대용량 자켓 번들(`Common/jackets`, ~180MB) 재사용 캐시
-static JACKETS_BUNDLE_CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<UnityBundle>)>>> = OnceLock::new();
+static JACKETS_BUNDLE_CACHE: OnceLock<Mutex<CachedBundle>> = OnceLock::new();
 
 fn open_cached_bundle(path: &Path) -> Result<Arc<UnityBundle>, String> {
     let cache = JACKETS_BUNDLE_CACHE.get_or_init(|| Mutex::new(None));
@@ -144,8 +146,8 @@ pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> O
         bundle.find_resource_bytes(path, offset, size)?
     };
 
-    let rgba = decode_unity_texture(img_bytes, width, height, fmt)?;
-    encode_flipped_png(&rgba, width_u32, height_u32)
+    let mut rgba = decode_unity_texture(img_bytes, width, height, fmt)?;
+    encode_flipped_png_in_place(&mut rgba, width_u32, height_u32)
 }
 
 pub fn cover_to_data_url(png_bytes: &[u8]) -> String {
@@ -200,7 +202,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             let out_len = count.checked_mul(4)?;
             let mut out = Vec::new();
             out.try_reserve_exact(out_len).ok()?;
-            for chunk in data[..need].chunks_exact(3) {
+            for chunk in data[..need].as_chunks::<3>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             Some(out)
@@ -221,7 +223,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             }
             let mut out = Vec::new();
             out.try_reserve_exact(need).ok()?;
-            for c in data[..need].chunks_exact(4) {
+            for c in data[..need].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
             }
             Some(out)
@@ -234,7 +236,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             }
             let mut out = Vec::new();
             out.try_reserve_exact(need).ok()?;
-            for c in data[..need].chunks_exact(4) {
+            for c in data[..need].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             Some(out)
@@ -255,17 +257,19 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
     }
 }
 
-fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+fn encode_flipped_png_in_place(rgba: &mut [u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let row_bytes = (width as usize).checked_mul(4)?;
-    let total_bytes = row_bytes.checked_mul(height as usize)?;
+    let h = height as usize;
+    let total_bytes = row_bytes.checked_mul(h)?;
     if rgba.len() < total_bytes {
         return None;
     }
-    let mut flipped = Vec::new();
-    flipped.try_reserve_exact(total_bytes).ok()?;
-    for y in (0..height as usize).rev() {
-        let start = y * row_bytes;
-        flipped.extend_from_slice(&rgba[start..start + row_bytes]);
+    let slice = &mut rgba[..total_bytes];
+    for y in 0..(h / 2) {
+        let top_start = y * row_bytes;
+        let bot_start = (h - 1 - y) * row_bytes;
+        let (top, bottom) = slice.split_at_mut(bot_start);
+        top[top_start..top_start + row_bytes].swap_with_slice(&mut bottom[..row_bytes]);
     }
     let mut out = Vec::new();
     {
@@ -273,9 +277,20 @@ fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut writer = enc.write_header().ok()?;
-        writer.write_image_data(&flipped).ok()?;
+        writer.write_image_data(slice).ok()?;
     }
     Some(out)
+}
+
+#[cfg(test)]
+fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let total_bytes = row_bytes.checked_mul(height as usize)?;
+    if rgba.len() < total_bytes {
+        return None;
+    }
+    let mut buf = rgba[..total_bytes].to_vec();
+    encode_flipped_png_in_place(&mut buf, width, height)
 }
 
 /// 이미 열린 번들에서 AudioClip FSB5 원시 데이터 추출 (`m_Resource` 우선 + 인라인 `m_AudioData` 폴백)
@@ -443,7 +458,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     }
     s = s
         .trim()
-        .trim_end_matches(|c: char| c == '.' || c == ' ')
+        .trim_end_matches(['.', ' '])
         .to_string();
     if s.is_empty() {
         s = "untitled".to_string();
@@ -520,6 +535,15 @@ fn write_audio_formats(
     Ok((written, tag_warnings))
 }
 
+fn has_taggable_audio_format(formats: &[String]) -> bool {
+    formats.iter().any(|f| {
+        matches!(
+            f.trim().to_ascii_lowercase().as_str(),
+            "ogg" | "mp3" | "flac"
+        )
+    })
+}
+
 fn export_single_song(
     song: &SongEntry,
     out_root: &Path,
@@ -564,9 +588,13 @@ fn export_single_song(
         };
     }
 
-    // 1. 커버 PNG
+    // 1. 커버 PNG (커버 저장 또는 태그 임베딩 가능한 음원이 실제 변환될 때만 로드)
+    let need_cover_for_tags = options.embed_tags
+        && ffmpeg.is_some()
+        && song.audio_bundle_path.is_some()
+        && has_taggable_audio_format(&options.formats);
     let mut cover_png: Option<Vec<u8>> = None;
-    if options.include_cover || options.embed_tags {
+    if options.include_cover || need_cover_for_tags {
         if let Some(cb) = song.cover_bundle_path.as_deref() {
             cover_png = extract_cover_png(Path::new(cb), song.cover_asset_name.as_deref());
         }
@@ -814,8 +842,13 @@ pub fn export_batch(
         flat_names[i] = Some(cand);
     }
 
-    // 병렬 추출 전 공용 자켓 번들 1회 선로드
-    if options.include_cover || options.embed_tags {
+    // 병렬 추출 전 공용 자켓 번들 1회 선로드 (실제 커버가 필요한 경우에만)
+    let need_any_cover = options.include_cover
+        || (options.embed_tags
+            && ffmpeg.is_some()
+            && has_taggable_audio_format(&options.formats)
+            && songs.iter().any(|s| s.audio_bundle_path.is_some()));
+    if need_any_cover {
         if let Some(cb) = songs.iter().find_map(|s| s.cover_bundle_path.as_deref()) {
             let _ = open_cached_bundle(Path::new(cb));
         }
@@ -870,5 +903,30 @@ mod tests {
         assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 25).is_none());
         assert!(encode_flipped_png(&[0u8; 4], u32::MAX, 2).is_none());
         assert!(encode_flipped_png(&[0u8; 12], 2, 2).is_none());
+    }
+
+    #[test]
+    fn encode_flipped_png_in_place_reverses_rows_and_checks_taggable_formats() {
+        // 1x3 RGBA: top=R, mid=G, bot=B -> flipped: top=B, mid=G, bot=R
+        let mut rgba = vec![
+            255, 0, 0, 255,
+            0, 255, 0, 255,
+            0, 0, 255, 255,
+        ];
+        let png = encode_flipped_png_in_place(&mut rgba, 1, 3).expect("PNG 인코딩");
+        assert!(!png.is_empty());
+        assert_eq!(
+            rgba,
+            vec![
+                0, 0, 255, 255,
+                0, 255, 0, 255,
+                255, 0, 0, 255,
+            ]
+        );
+        assert!(has_taggable_audio_format(&["OGG".into()]));
+        assert!(has_taggable_audio_format(&["mp3".into()]));
+        assert!(has_taggable_audio_format(&["flac".into()]));
+        assert!(!has_taggable_audio_format(&["wav".into()]));
+        assert!(!has_taggable_audio_format(&[]));
     }
 }

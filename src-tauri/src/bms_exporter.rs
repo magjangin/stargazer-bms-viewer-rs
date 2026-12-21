@@ -495,8 +495,10 @@ mod tests {
     use super::*;
     use crate::mikazuki_parser;
 
+    type ReadBackChart = (f64, f64, Vec<(String, f64, f64, String)>);
+
     /// 테스트용 최소 BMS 리더: (#BPM, #BMSEDITER_OFFSET ms, [(채널, 차트 초, 마디 위치, 코드)])
-    fn read_back(text: &str) -> (f64, f64, Vec<(String, f64, f64, String)>) {
+    fn read_back(text: &str) -> ReadBackChart {
         let mut initial = 120.0;
         let mut offset = 0.0;
         let mut defs: HashMap<String, f64> = HashMap::new();

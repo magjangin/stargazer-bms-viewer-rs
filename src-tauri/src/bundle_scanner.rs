@@ -230,7 +230,7 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
             if charts.is_empty() {
                 return None;
             }
-            charts.sort_by(|a, b| difficulty_rank(&a.name).cmp(&difficulty_rank(&b.name)));
+            charts.sort_by_key(|a| difficulty_rank(&a.name));
 
             let has_cover = match (&cover_bundle, &jackets_set) {
                 (Some(_), Some(set)) => set.contains(&song_id.to_ascii_lowercase()),

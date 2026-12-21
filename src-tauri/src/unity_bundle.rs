@@ -150,7 +150,7 @@ impl<'a> BinReader<'a> {
         if self
             .pos
             .checked_add(n)
-            .map_or(true, |end| end > self.data.len())
+            .is_none_or(|end| end > self.data.len())
         {
             return Err(format!(
                 "바이너리 EOF: pos={} need={} len={}",

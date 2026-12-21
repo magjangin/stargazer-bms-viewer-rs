@@ -26,7 +26,7 @@
   - `mikazuki_parser.rs`: `#MKV::10000` (`#TPO::VAL:`, `#LNE::`, `#ARB::`, `#NOT::`, `VAL:[a,b]`, `LEN:[a,b]`, `LNK:1/2`) 파서 (UTF-8 BOM 제거, 비유한 수 무시, 중복 `#LNE`·`LNK:1` 보존, 토큰 경계 매칭, 결정론적 정렬)
   - `bms_exporter.rs`: STARGAZER 프로필 BMS 생성기 (`#TITLE` 제어 문자 치환, 비유한 BPM/beat 가드, 극단 `measure_beat` 오버플로 방지)
   - `bundle_scanner.rs`: `rayon` 병렬 트랙 스캐너 (`.manifest` 우선, 미존재·읽기 실패·빈 파싱 결과 시 번들 내부 직접 스캔 폴백, `jackets.manifest` BOM/빈 결과 폴백, `load_charts` 번들별 1회 오픈·파싱 재사용)
-  - `media_exporter.rs`: Texture2D 디코딩(`texture2ddecoder` → 상하 반전 PNG, 무복사 슬라이스 디코딩, 치수·최소 블록 바이트 사전 검증·`try_reserve_exact`), FSB5 추출, FFmpeg 변환(중복 포맷 제거·태그/저장 오류 경고 보고), `lofty` 태그 임베딩, `rayon` 병렬 일괄 추출(트랙 번들 1회 오픈으로 음원·차트 공유, `JACKETS_BUNDLE_CACHE` 락 포이즌·중복 로드 방지)
+  - `media_exporter.rs`: Texture2D 디코딩(`texture2ddecoder` → 인플레이스 행 스왑 상하 반전 PNG, 무복사 슬라이스 디코딩, 치수·최소 블록 바이트 사전 검증·`try_reserve_exact`), FSB5 추출, FFmpeg 변환(중복 포맷 제거·태그/저장 오류 경고 보고), `lofty` 태그 임베딩, `rayon` 병렬 일괄 추출(트랙 번들 1회 오픈으로 음원·차트 공유, `JACKETS_BUNDLE_CACHE` 락 포이즌·중복 로드 방지 및 미사용 시 181 MB 자켓 번들 로드·디코딩 생략)
   - `lib.rs`: Tauri IPC 커맨드(`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`), 경로·중복 ID 검증 및 락 포이즌 방어, 단위/실기 테스트
 
 ## 빌드 · 테스트 · 패키징

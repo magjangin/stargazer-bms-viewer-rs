@@ -263,8 +263,12 @@ export default function App() {
     if (!activeChart || !selectedSong || savingBms) return;
     setSavingBms(true);
     try {
+      const safeBase = `${selectedSong.id}_${activeChart.name}`.replace(
+        /[<>:"/\\|?*\x00-\x1f]/g,
+        "_"
+      );
       const target = await save({
-        defaultPath: `${selectedSong.id}_${activeChart.name}.bms`,
+        defaultPath: `${safeBase}.bms`,
         filters: [{ name: "BMS Chart", extensions: ["bms"] }],
       });
       if (!target) return;
