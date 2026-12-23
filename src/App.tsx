@@ -27,6 +27,19 @@ const FILTERS: ReadonlyArray<readonly [FilterMode, string]> = [
   ["lv9plus", "Lv.9+ 포함"],
 ];
 
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+
+function sanitizeSaveName(raw: string): string {
+  let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
+  if (!s) return "chart";
+  const dot = s.indexOf(".");
+  const stem = (dot === -1 ? s : s.slice(0, dot)).trimEnd();
+  if (RESERVED_DEVICE_RE.test(stem)) {
+    s = dot === -1 ? `${s}_` : `${s.slice(0, dot)}_${s.slice(dot)}`;
+  }
+  return s;
+}
+
 function hasHighLevelChart(chartNames: string[]): boolean {
   return chartNames.some((name) => {
     const lv = parseInt(name.split("_")[0] ?? "", 10);
@@ -267,10 +280,7 @@ export default function App() {
     if (!activeChart || !selectedSong || savingBms) return;
     setSavingBms(true);
     try {
-      const safeBase = `${selectedSong.id}_${activeChart.name}`.replace(
-        /[<>:"/\\|?*\x00-\x1f]/g,
-        "_"
-      );
+      const safeBase = sanitizeSaveName(`${selectedSong.id}_${activeChart.name}`);
       const target = await save({
         defaultPath: `${safeBase}.bms`,
         filters: [{ name: "BMS Chart", extensions: ["bms"] }],
@@ -312,6 +322,11 @@ export default function App() {
     if (!targetDir) {
       setActiveTab("extract");
       setStatusNote("저장 폴더 경로를 입력하세요.");
+      return;
+    }
+    if (formats.length === 0 && !includeCover && !includeBms && !includeInfo) {
+      setActiveTab("extract");
+      setStatusNote("추출할 항목을 하나 이상 선택하세요.");
       return;
     }
     setExporting(true);
@@ -444,7 +459,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list">
+          <div className="song-list" role="listbox" aria-label="곡 목록">
             {filteredSongs.map((s) => (
               <SongRow
                 key={s.id}
