@@ -16,8 +16,8 @@
 - `#BMSEDITER_PROFILE stargazer` / `#SUBTITLE Stargazer`
 - `#WAV01 normal.wav`, `#WAV02 hold_start.wav`, `#WAV03 hold_end.wav`
 - **4방향 채널 매핑:** `UP` → `16`, `RIGHT` → `12`, `DOWN` → `13`, `LEFT` → `11` (폴백: `0→16, 1→13, 2→11, _→12`)
-- **노트 코드:** 탭 `01`, 홀드 시작 `02` / 끝 `03`, BPM 변경 `08` (`#BPM01..#BPMFF`), 192 ticks/measure + GCD 압축.
-- **출력 규칙:** `#TPO` 기반 `#BMSEDITER_OFFSET`(마디 0 음원 시각의 음수, ms), 칸 충돌 시 덮어쓰지 않고 192→384→768 세분화 후 1/768 이웃 칸 배치(홀드 끝 고정), BPM 키 1e-6 반올림·255개 초과 경고, `#TITLE` 제어 문자·개행 제거 및 비유한 BPM/beat 가드 (`bms_exporter.rs` 테스트 참고).
+- **노트 코드:** 탭 `01`, 홀드 시작 `02` / 끝 `03`, BPM 변경 `08` (`#BPM01..#BPMFF`), 768 ticks/measure + GCD 압축.
+- **출력 규칙:** `#TPO` 기반 `#BMSEDITER_OFFSET`(마디 0 음원 시각의 음수, ms), 칸 충돌 시 덮어쓰지 않고 1/768 이웃 칸 배치(홀드 끝 고정), BPM 키 1e-6 반올림·255개 초과 경고, `#TITLE` 제어 문자·개행 제거 및 비유한 BPM/beat 가드 (`bms_exporter.rs` 테스트 참고).
 
 ## 아키텍처
 - **Frontend (`src/`):** React 19 + Vite 6 (dev port `1427`, 다크 모드, 검색·필터, 체크박스 일괄 추출, 난이도별 BMS 뷰어·복사·저장, 원문 Mikazuki 미리보기, 추출 설정·결과 로그)
@@ -49,6 +49,14 @@ npx tauri build --no-bundle
 - **실측 검증 결과 (`H:\steam\steamapps\common\Sixtar Gate STARGAZER`):**
   - 번들 56개 병렬 스캔 → **56곡 / 168개 차트 / 커버 56곡 / 음원 56곡** (`403 ms`)
   - 샘플 (`414perspeed` / `04_C`): BPM 207, 레인 4, 노트 237 (탭 220, 홀드 17), BMS **2,218 바이트**, 커버 PNG **502,865 바이트**, 오디오 FSB5 **3,917,120 바이트**
+
+## 노트를 놓는 격자 (2026-12-23)
+
+- 노트와 BPM 변경은 한 마디 **768분할**에 반올림해 놓고, 줄 길이는 최대공약수로 줄인다(`src-tauri/src/bms_exporter.rs`의 `fine_tick`). 닷넷판 `BmsEventGrid.BasePos`와 같은 규칙이며, 두 판을 함께 고친다.
+- 예전에는 192분할에 먼저 반올림하고 칸이 겹칠 때만 768분할을 썼다. 그래서 5·7연음처럼 격자 밖에 놓인 노트가 최대 1/384마디(BPM 120에서 5.2ms) 어긋났다. **192분할로 되돌리지 말 것.**
+- 전체 168개 채보를 모드 파서로 다시 읽은 비교: 3ms 넘게 어긋난 노트 4 → 0개(최대 0.77ms). `startingpointremix` `03_S`만 달라졌으므로 다른 채보는 다시 뽑지 않아도 된다.
+- 두 판 비교(2026-12-23): 168개 채보의 이벤트가 두 판에서 모두 같다.
+- 테스트: `grid_*` 포함 `cargo test --lib` 39개 통과.
 
 ## 곡 목록과 자켓 (2026-12-23)
 
