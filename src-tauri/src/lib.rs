@@ -1,8 +1,10 @@
 mod bms_exporter;
 mod bundle_scanner;
+mod jackets;
 mod media_exporter;
 mod mikazuki_parser;
 mod models;
+mod titles;
 mod unity_bundle;
 
 use std::collections::{HashMap, HashSet};
@@ -12,7 +14,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use tauri::State;
+use tauri::{Manager, State};
 
 use models::{
     ChartViewItem, ExtractBatchResult, ExtractOptions, IndexResponse, SongDetailResponse, SongEntry,
@@ -192,6 +194,16 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             songs_by_id: Mutex::new(HashMap::new()),
+        })
+        .register_asynchronous_uri_scheme_protocol(jackets::SCHEME, {
+            let loader = jackets::JacketLoader::new("stargazer");
+            move |context, request, responder| {
+                let state = context.app_handle().state::<AppState>();
+                jackets::serve(&loader, &request, responder, |id| {
+                    let songs = state.songs_by_id.lock().unwrap_or_else(|e| e.into_inner());
+                    songs.get(id)?.row.jacket.clone()
+                });
+            }
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![

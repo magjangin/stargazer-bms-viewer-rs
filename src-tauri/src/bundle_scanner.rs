@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
+use crate::jackets::ListRow;
 use crate::mikazuki_parser;
 use crate::models::{ChartSlot, ParsedChart, SongEntry};
+use crate::titles;
 use crate::unity_bundle::{
     AssetValue, SerializedFile, UnityBundle, CLASS_AUDIO_CLIP, CLASS_TEXT_ASSET,
 };
@@ -253,9 +255,11 @@ pub fn scan_songs(game_root: &Path) -> Result<(Vec<SongEntry>, usize), String> {
                 },
                 has_cover,
                 has_audio,
+                row: ListRow::default(),
             })
         })
         .collect();
+    titles::apply(&mut songs, &sa_dir);
 
     songs.sort_by(|a, b| {
         a.title

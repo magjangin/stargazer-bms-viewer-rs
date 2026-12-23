@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::jackets::ListRow;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteKind {
     Tap,
@@ -29,6 +31,8 @@ pub struct SongEntry {
     pub audio_asset_name: Option<String>,
     pub has_cover: bool,
     pub has_audio: bool,
+    /// 곡 목록에 보일 것
+    pub row: ListRow,
 }
 
 #[derive(Debug, Clone)]

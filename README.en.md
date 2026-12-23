@@ -8,6 +8,7 @@ A standalone bundle viewer for **Sixtar Gate: STARGAZER** that extracts BMS, cov
 It is a port of `stargazer-bms-viewer` (built with C#/.NET 10 + Avalonia) to **Tauri v2 + Rust + React**.
 
 ## Features
+- Song list: jackets on the left like the in-game list, with song title, artist and levels; search by title, artist or ID
 - Reads plain-text `Mikazuki (#MKV::10000)` charts (COMET · SOLAR · NOVA) and `AudioClip (track)` audio from the `StreamingAssets\Tracks\*` bundles.
 - Extracts each song's cover art as PNG from the `StreamingAssets\Common\jackets` bundle.
 - Converts charts back to `.bms` in the `#BMSEDITER_PROFILE stargazer` format.

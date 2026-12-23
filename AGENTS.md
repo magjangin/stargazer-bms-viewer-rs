@@ -45,7 +45,21 @@ cargo clippy --all-targets
 Set-Location "H:\source\repos\stargazer-bms-viewer-rs"
 npx tauri build --no-bundle
 ```
-- **출력 실행 파일:** `H:\source\repos\stargazer-bms-viewer-rs\src-tauri\target\release\stargazer-bms-viewer-rs.exe` (11.44 MB / 11,996,160 bytes)
+- **출력 실행 파일:** `H:\source\repos\stargazer-bms-viewer-rs\src-tauri\target\release\stargazer-bms-viewer-rs.exe` (11.73 MB / 12,297,216 bytes)
 - **실측 검증 결과 (`H:\steam\steamapps\common\Sixtar Gate STARGAZER`):**
   - 번들 56개 병렬 스캔 → **56곡 / 168개 차트 / 커버 56곡 / 음원 56곡** (`403 ms`)
   - 샘플 (`414perspeed` / `04_C`): BPM 207, 레인 4, 노트 237 (탭 220, 홀드 17), BMS **2,218 바이트**, 커버 PNG **502,865 바이트**, 오디오 FSB5 **3,917,120 바이트**
+
+## 곡 목록과 자켓 (2026-12-23)
+
+- 왼쪽 목록은 리듬게임 곡 목록처럼 **맨 왼쪽에 자켓**이 온다. 자켓을 빼거나 글자만 있는 목록으로 되돌리지 말 것(사용자 요청). 닷넷판 `stargazer-bms-viewer`도 같은 모양이다.
+- 자켓 출처: `Common\jackets` 번들의 곡 ID와 이름이 같은 텍스처. 상세 화면의 커버와 같다.
+- 제목 출처: `Tables\tracks` 번들의 TextAsset `Tracks`(탭 표). 열은 첫 줄의 이름으로 찾는다(`titles.rs`).
+- 화면에 보이는 제목·아티스트는 목록과 상세 제목에만 쓴다. BMS의 `#TITLE`과 추출 폴더 이름은 전과 같다.
+- `src-tauri/src/jackets/`, `src/SongRow.tsx`, `src/song-row.css`는 `-rs` 뷰어 8곳이 함께 쓰는 같은 파일이다. **한 곳만 고치지 말 것.** 게임마다 다른 것은 자켓 위치(`JacketRef`)와 제목(`ListRow`)을 정하는 부분뿐이다.
+- 읽는 방식: 줄은 가상 목록이 아니라 `<img loading="lazy">`로 그린다. 보이는 줄의 그림을 `http://jacket.localhost/<곡 ID>`로 요청하면 `jackets::serve`가 작업자 2개로 읽는다. 방금 보인 것이 먼저고, 한 파일은 한 작업자만 연다. 번들은 풀지 않고 필요한 조각만 읽는다.
+- 줄인 그림(짧은 변 112px PNG)은 `%LOCALAPPDATA%\hwa-bms-viewer-rs\jackets\stargazer`에 남아 다음 실행 때 바로 나온다. 게임 파일의 크기나 수정 시각이 바뀌면 새로 읽고, 4000장을 넘으면 오래된 것부터 지운다. 폴더를 통째로 지워도 된다.
+- 화면 배치: `.workspace`의 오른쪽 칸은 `minmax(0, 1fr)`이다. `1fr`로 두면 긴 BMS 줄이 칸을 창보다 넓게 밀어내 추출·복사·저장 버튼이 잘린다(DEFLATE에서 실제로 잘려 있었다).
+- 자켓을 읽지 못하면 ♪ 칸으로 두고 목록·변환·추출은 그대로 돌아간다.
+- 확인: 단위 시험 36개. 실제 게임 자료로 모든 곡의 제목·아티스트·자켓을 읽어 닷넷판과 대조했고, 앱을 띄워 목록·선택·체크·중간으로 바로 내리기를 확인했다.
+  - 모든 곡 표로 뽑기: `$env:JACKET_ROWS="C:\경로\rows.tsv"; cargo test --release --lib -- --nocapture`

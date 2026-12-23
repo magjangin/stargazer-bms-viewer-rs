@@ -8,6 +8,7 @@
 本项目是将基于 C#/.NET 10 + Avalonia 开发的 `stargazer-bms-viewer` 移植到 **Tauri v2 + Rust + React** 的版本。
 
 ## 主要功能
+- 曲目列表：像游戏里一样在最左侧显示封面，并列出曲名、艺术家和难度；可按曲名、艺术家或 ID 搜索。
 - 从 `StreamingAssets\Tracks\*` 资源包中读取明文 `Mikazuki (#MKV::10000)` 谱面（COMET · SOLAR · NOVA）和 `AudioClip (track)` 音频。
 - 从 `StreamingAssets\Common\jackets` 资源包中将每首曲目的封面图提取为 PNG。
 - 将谱面还原为 `#BMSEDITER_PROFILE stargazer` 规格的 `.bms`。

@@ -1,3 +1,5 @@
+import type { ListRow } from "./SongRow";
+
 export interface ChartSlot {
   name: string;
   difficultyLabel: string;
@@ -15,6 +17,7 @@ export interface SongEntry {
   audioAssetName: string | null;
   hasCover: boolean;
   hasAudio: boolean;
+  row: ListRow;
 }
 
 export interface IndexResponse {
