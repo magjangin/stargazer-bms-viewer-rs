@@ -768,8 +768,10 @@ fn export_single_song(
         }
     }
 
-    // 4. info.json (info.json 단독 추출도 성공하도록 빈 출력 검사 전에 기록)
-    if options.include_info {
+    let info_only = !options.include_bms && !options.include_cover && valid_formats.is_empty();
+
+    // 4. info.json (다른 산출물이 있거나 info.json 단독 추출일 때만 기록. 음원·채보가 모두 실패했는데 이 파일 때문에 성공으로 보이면 안 된다)
+    if options.include_info && (!exported_files.is_empty() || info_only) {
         let info_obj = serde_json::json!({
             "id": song.id,
             "title": song.title,
