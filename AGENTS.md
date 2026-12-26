@@ -50,6 +50,8 @@ npx tauri build --no-bundle
   - 번들 56개 병렬 스캔 → **56곡 / 168개 차트 / 커버 56곡 / 음원 56곡** (`403 ms`)
   - 샘플 (`414perspeed` / `04_C`): BPM 207, 레인 4, 노트 237 (탭 220, 홀드 17), BMS **2,218 바이트**, 커버 PNG **502,865 바이트**, 오디오 FSB5 **3,917,120 바이트**
 
+> **쓰는 실행 파일은 `publish\stargazer-bms-viewer-rs.exe`에 둔다(Git 제외, 2026-12-26):** `src-tauri\target`은 디스크를 정리할 때 통째로 지워져 EXE까지 두 번 사라졌다. 새로 빌드하면 `target\release`의 EXE를 `publish`로 복사한다.
+
 ## 노트를 놓는 격자 (2026-12-23)
 
 - 노트와 BPM 변경은 한 마디 **768분할**에 반올림해 놓고, 줄 길이는 최대공약수로 줄인다(`src-tauri/src/bms_exporter.rs`의 `fine_tick`). 닷넷판 `BmsEventGrid.BasePos`와 같은 규칙이며, 두 판을 함께 고친다.
