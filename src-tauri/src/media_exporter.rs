@@ -24,6 +24,22 @@ use crate::unity_bundle::{
 };
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_TEXTURE_DIM: usize = 16_384;
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn sibling_temp_path(target: &Path, ext: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut os = OsString::from(target.as_os_str());
+    os.push(format!(".{}.{}.tmp.{}", std::process::id(), seq, ext));
+    PathBuf::from(os)
+}
 
 type CachedBundle = Option<(PathBuf, Arc<UnityBundle>)>;
 
@@ -123,7 +139,7 @@ pub fn extract_cover_png(bundle_path: &Path, preferred_asset: Option<&str>) -> O
     let height = usize::try_from(tex.get("m_Height").and_then(AssetValue::as_i64)?).ok()?;
     let width_u32 = u32::try_from(width).ok()?;
     let height_u32 = u32::try_from(height).ok()?;
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || width > MAX_TEXTURE_DIM || height > MAX_TEXTURE_DIM {
         return None;
     }
     let fmt = i32::try_from(tex.get("m_TextureFormat").and_then(AssetValue::as_i64)?).ok()?;
@@ -495,6 +511,18 @@ fn is_reserved_device_name(name: &str) -> bool {
     }
 }
 
+fn normalize_audio_formats(formats: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for fmt in formats {
+        let f = fmt.trim().to_ascii_lowercase();
+        if matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") && seen.insert(f.clone()) {
+            out.push(f);
+        }
+    }
+    out
+}
+
 fn write_audio_formats(
     fsb_bytes: &[u8],
     ffmpeg: &Path,
@@ -503,38 +531,29 @@ fn write_audio_formats(
     tag_song: Option<&SongEntry>,
     cover_png: Option<&[u8]>,
 ) -> Result<(Vec<String>, Vec<String>), String> {
-    let temp_fsb = unique_temp_path("fsb");
-    fs::write(&temp_fsb, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
+    if formats.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let temp_fsb = TempFileGuard(unique_temp_path("fsb"));
+    fs::write(&temp_fsb.0, fsb_bytes).map_err(|e| format!("임시 FSB 저장 실패: {e}"))?;
 
     let mut written = Vec::new();
     let mut tag_warnings = Vec::new();
-    let mut seen_formats = HashSet::new();
-    let res: Result<(), String> = (|| {
-        for fmt in formats {
-            let f = fmt.trim().to_ascii_lowercase();
-            if !matches!(f.as_str(), "ogg" | "mp3" | "wav" | "flac") {
-                continue;
+    for f in formats {
+        let mut os = OsString::from(out_base.as_os_str());
+        os.push(".");
+        os.push(f);
+        let out_path = PathBuf::from(os);
+        let temp_out = TempFileGuard(sibling_temp_path(&out_path, f));
+        convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb.0, &temp_out.0, f)?;
+        if let Some(song) = tag_song {
+            if let Err(e) = embed_audio_tags(&temp_out.0, song, cover_png) {
+                tag_warnings.push(format!("음원 태그 임베딩 실패 ({f}): {e}"));
             }
-            if !seen_formats.insert(f.clone()) {
-                continue;
-            }
-            let mut os = OsString::from(out_base.as_os_str());
-            os.push(".");
-            os.push(&f);
-            let out_path = PathBuf::from(os);
-            convert_fsb_with_ffmpeg(ffmpeg, &temp_fsb, &out_path, &f)?;
-            if let Some(song) = tag_song {
-                if let Err(e) = embed_audio_tags(&out_path, song, cover_png) {
-                    tag_warnings.push(format!("음원 태그 임베딩 실패 ({f}): {e}"));
-                }
-            }
-            written.push(out_path.to_string_lossy().to_string());
         }
-        Ok(())
-    })();
-
-    let _ = fs::remove_file(&temp_fsb);
-    res?;
+        fs::rename(&temp_out.0, &out_path).map_err(|e| format!("음원 파일 교체 실패 ({f}): {e}"))?;
+        written.push(out_path.to_string_lossy().to_string());
+    }
     Ok((written, tag_warnings))
 }
 
@@ -551,6 +570,7 @@ fn export_single_song(
     song: &SongEntry,
     out_root: &Path,
     options: &ExtractOptions,
+    valid_formats: &[String],
     ffmpeg: Option<&Path>,
     flat_base: Option<String>,
 ) -> SongExportResult {
@@ -595,7 +615,7 @@ fn export_single_song(
     let need_cover_for_tags = options.embed_tags
         && ffmpeg.is_some()
         && song.audio_bundle_path.is_some()
-        && has_taggable_audio_format(&options.formats);
+        && has_taggable_audio_format(valid_formats);
     let mut cover_png: Option<Vec<u8>> = None;
     if options.include_cover || need_cover_for_tags {
         if let Some(cb) = song.cover_bundle_path.as_deref() {
@@ -615,7 +635,7 @@ fn export_single_song(
     }
 
     // 음원과 차트가 같은 트랙 번들에 들어 있으면 1회만 열고 재사용한다.
-    let need_audio = !options.formats.is_empty();
+    let need_audio = !valid_formats.is_empty();
     let need_charts = options.include_bms || options.include_info;
     let opened_audio_bundle = if need_audio {
         song.audio_bundle_path
@@ -634,7 +654,7 @@ fn export_single_song(
                         &fsb,
                         ff,
                         &dir.join(&music_base),
-                        &options.formats,
+                        valid_formats,
                         if options.embed_tags { Some(song) } else { None },
                         cover_png.as_deref(),
                     ) {
@@ -748,31 +768,7 @@ fn export_single_song(
         }
     }
 
-    let info_only_requested = options.include_info
-        && !options.include_bms
-        && !options.include_cover
-        && options.formats.is_empty();
-
-    if exported_files.is_empty() && !info_only_requested {
-        if created_dir {
-            let _ = fs::remove_dir(&dir);
-        }
-        return SongExportResult {
-            id: song.id.clone(),
-            title: song.title.clone(),
-            output_dir: dir.to_string_lossy().to_string(),
-            exported_files,
-            bms_count: 0,
-            warnings: warnings.clone(),
-            error: Some(if warnings.is_empty() {
-                "추출할 파일이 없습니다.".into()
-            } else {
-                warnings.join("; ")
-            }),
-        };
-    }
-
-    // 4. info.json
+    // 4. info.json (info.json 단독 추출도 성공하도록 빈 출력 검사 전에 기록)
     if options.include_info {
         let info_obj = serde_json::json!({
             "id": song.id,
@@ -830,6 +826,7 @@ pub fn export_batch(
 ) -> ExtractBatchResult {
     let started = Instant::now();
     let ffmpeg = find_ffmpeg();
+    let valid_formats = normalize_audio_formats(&options.formats);
 
     // 평탄/폴더 레이아웃 모두 곡 이름을 한 번의 추출 안에서 대소문자 무시로 중복 제거한다.
     let mut flat_names: Vec<Option<String>> = vec![None; songs.len()];
@@ -849,7 +846,7 @@ pub fn export_batch(
     let need_any_cover = options.include_cover
         || (options.embed_tags
             && ffmpeg.is_some()
-            && has_taggable_audio_format(&options.formats)
+            && has_taggable_audio_format(&valid_formats)
             && songs.iter().any(|s| s.audio_bundle_path.is_some()));
     if need_any_cover {
         if let Some(cb) = songs.iter().find_map(|s| s.cover_bundle_path.as_deref()) {
@@ -861,7 +858,14 @@ pub fn export_batch(
         .par_iter()
         .enumerate()
         .map(|(i, s)| {
-            export_single_song(s, out_root, options, ffmpeg.as_deref(), flat_names[i].clone())
+            export_single_song(
+                s,
+                out_root,
+                options,
+                &valid_formats,
+                ffmpeg.as_deref(),
+                flat_names[i].clone(),
+            )
         })
         .collect();
 
@@ -932,5 +936,9 @@ mod tests {
         assert!(has_taggable_audio_format(&["flac".into()]));
         assert!(!has_taggable_audio_format(&["wav".into()]));
         assert!(!has_taggable_audio_format(&[]));
+        assert_eq!(
+            normalize_audio_formats(&["OGG".into(), " ogg ".into(), "aac".into(), "FLAC".into()]),
+            vec!["ogg", "flac"]
+        );
     }
 }
