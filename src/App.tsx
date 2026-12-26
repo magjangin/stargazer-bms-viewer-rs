@@ -30,7 +30,12 @@ const FILTERS: ReadonlyArray<readonly [FilterMode, string]> = [
 const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 
 function sanitizeSaveName(raw: string): string {
-  let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
+  let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
+  const chars = Array.from(s);
+  if (chars.length > 120) {
+    s = chars.slice(0, 120).join("");
+  }
+  s = s.trim().replace(/[. ]+$/, "");
   if (!s) return "chart";
   const dot = s.indexOf(".");
   const stem = (dot === -1 ? s : s.slice(0, dot)).trimEnd();

@@ -22,12 +22,12 @@
 ## 아키텍처
 - **Frontend (`src/`):** React 19 + Vite 6 (dev port `1427`, 다크 모드, 검색·필터, 체크박스 일괄 추출, 난이도별 BMS 뷰어·복사·저장, 원문 Mikazuki 미리보기, 추출 설정·결과 로그)
 - **Backend (`src-tauri/src/`):**
-  - `unity_bundle.rs`: 순수 Rust UnityFS (LZ4/LZMA) + SerializedFile + TypeTree 파서 (`open_assets_only` 메타데이터 빠른 읽기, 비압축 블록 직접 복사, 오프셋/크기 오버플로·TypeTree 깊이·0바이트 반복 배열·빈 리소스 경로 가드)
-  - `mikazuki_parser.rs`: `#MKV::10000` (`#TPO::VAL:`, `#LNE::`, `#ARB::`, `#NOT::`, `VAL:[a,b]`, `LEN:[a,b]`, `LNK:1/2`) 파서 (UTF-8 BOM 제거, 비유한 수 무시, 중복 `#LNE`·`LNK:1` 보존, 토큰 경계 매칭, 결정론적 정렬)
-  - `bms_exporter.rs`: STARGAZER 프로필 BMS 생성기 (`#TITLE` 제어 문자 치환, 비유한 BPM/beat 가드, 극단 `measure_beat` 오버플로 방지)
+  - `unity_bundle.rs`: 순수 Rust UnityFS (LZ4/LZMA) + SerializedFile + TypeTree 파서 (`open_assets_only` 메타데이터 빠른 읽기, 비압축 블록 직접 복사, 오프셋/크기 오버플로·LZMA/LZ4 512 MiB 상한·TypeTree 깊이·0바이트 반복 배열·빈 리소스 경로 가드)
+  - `mikazuki_parser.rs`: `#MKV::10000` (`#TPO::VAL:`, `#LNE::`, `#ARB::`, `#NOT::`, `VAL:[a,b]`, `LEN:[a,b]`, `LNK:1/2`) 파서 (UTF-8 BOM 제거, 비유한 수 및 누적 beat/시간 오버플로 무시, 중복 `#LNE`·`LNK:1` 보존, 토큰 경계 매칭, 결정론적 정렬)
+  - `bms_exporter.rs`: STARGAZER 프로필 BMS 생성기 (`#TITLE` 제어 문자 치환, 비유한 BPM/beat 가드, 극단 `measure_beat` 오버플로 방지, 충돌 배치 스택 배열 사용)
   - `bundle_scanner.rs`: `rayon` 병렬 트랙 스캐너 (`.manifest` 우선, 미존재·읽기 실패·빈 파싱 결과 시 번들 내부 직접 스캔 폴백, `jackets.manifest` BOM/빈 결과 폴백, `load_charts` 번들별 1회 오픈·파싱 재사용)
-  - `media_exporter.rs`: Texture2D 디코딩(`texture2ddecoder` → 인플레이스 행 스왑 상하 반전 PNG, 무복사 슬라이스 디코딩, 치수·최소 블록 바이트 사전 검증·`try_reserve_exact`), FSB5 추출, FFmpeg 변환(중복 포맷 제거·태그/저장 오류 경고 보고), `lofty` 태그 임베딩, `rayon` 병렬 일괄 추출(트랙 번들 1회 오픈으로 음원·차트 공유, `JACKETS_BUNDLE_CACHE` 락 포이즌·중복 로드 방지 및 미사용 시 181 MB 자켓 번들 로드·디코딩 생략)
-  - `lib.rs`: Tauri IPC 커맨드(`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`), 경로·중복 ID 검증 및 락 포이즌 방어, 단위/실기 테스트
+  - `media_exporter.rs`: Texture2D 디코딩(`texture2ddecoder` → 인플레이스 행 스왑 상하 반전 PNG, 무복사 슬라이스 디코딩, 치수·최소 블록 바이트 사전 검증·`try_reserve_exact`), FSB5 추출, FFmpeg 변환(120초 타임아웃·stderr 드레인·빈 출력 검증·중복 포맷 제거·태그/저장 오류 경고 보고), `write_atomic` 동일 디렉터리 임시 파일 원자적 교체(커버 PNG·BMS·`info.json`·음원), `lofty` 태그 임베딩, `rayon` 병렬 일괄 추출(트랙 번들 1회 오픈으로 음원·차트 공유, `JACKETS_BUNDLE_CACHE` 락 포이즌·중복 로드 방지 및 미사용 시 181 MB 자켓 번들 로드·디코딩 생략)
+  - `lib.rs`: Tauri IPC 커맨드(`get_default_paths`, `load_library`, `load_song_detail`, `export_songs`, `save_text_file`, `open_folder`), `save_text_file` 원자적 저장, 경로·중복 ID 검증 및 락 포이즌 방어, 단위/실기 테스트
 
 ## 빌드 · 테스트 · 패키징
 ```powershell
@@ -58,7 +58,7 @@ npx tauri build --no-bundle
 - 예전에는 192분할에 먼저 반올림하고 칸이 겹칠 때만 768분할을 썼다. 그래서 5·7연음처럼 격자 밖에 놓인 노트가 최대 1/384마디(BPM 120에서 5.2ms) 어긋났다. **192분할로 되돌리지 말 것.**
 - 전체 168개 채보를 모드 파서로 다시 읽은 비교: 3ms 넘게 어긋난 노트 4 → 0개(최대 0.77ms). `startingpointremix` `03_S`만 달라졌으므로 다른 채보는 다시 뽑지 않아도 된다.
 - 두 판 비교(2026-12-23): 168개 채보의 이벤트가 두 판에서 모두 같다.
-- 테스트: `grid_*` 포함 `cargo test --lib` 40개 통과.
+- **테스트:** `grid_*` 포함 `cargo test --lib` 42개 통과 (2026-12-26 기준, `write_atomic`·FFmpeg 타임아웃 테스트 추가).
 
 ## 곡 목록과 자켓 (2026-12-23)
 

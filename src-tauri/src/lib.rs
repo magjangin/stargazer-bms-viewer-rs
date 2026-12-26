@@ -8,7 +8,6 @@ mod titles;
 mod unity_bundle;
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -172,7 +171,8 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
         return Err("저장할 파일 경로가 비어 있습니다.".into());
     }
     let bytes = content.as_bytes();
-    fs::write(trimmed, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
+    media_exporter::write_atomic(Path::new(trimmed), bytes)
+        .map_err(|e| format!("파일 저장 실패: {e}"))?;
     Ok(bytes.len())
 }
 

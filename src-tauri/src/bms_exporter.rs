@@ -300,7 +300,7 @@ fn resolve_line(events: &[GridEvent]) -> (usize, Vec<(usize, &str)>, usize) {
             .cmp(&rank(b.kind))
             .then(tick_at(a.pos).cmp(&tick_at(b.pos)))
     });
-    let mut taken = vec![false; FINE_TICKS];
+    let mut taken = [false; FINE_TICKS];
     let mut slots: Vec<(usize, &str)> = Vec::with_capacity(order.len());
     let mut lost = 0;
     for e in order {

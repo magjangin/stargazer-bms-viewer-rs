@@ -258,7 +258,7 @@ impl<'a> BinReader<'a> {
     }
 }
 
-const MAX_LZMA_BLOCK_SIZE: usize = 512 * 1024 * 1024;
+const MAX_BLOCK_UNCOMP_SIZE: usize = 512 * 1024 * 1024;
 
 fn decompress_block(
     compressed: &[u8],
@@ -276,7 +276,7 @@ fn decompress_block(
                     compressed.len()
                 ));
             }
-            if uncompressed_size > MAX_LZMA_BLOCK_SIZE {
+            if uncompressed_size > MAX_BLOCK_UNCOMP_SIZE {
                 return Err(format!(
                     "LZMA 압축 해제 크기가 상한(512 MiB)을 초과했습니다: {uncompressed_size} 바이트"
                 ));
@@ -302,8 +302,11 @@ fn decompress_block(
             }
             Ok(out)
         }
-        // LZ4 최대 압축률(약 255:1)을 넘는 크기는 손상된 블록 정보로 보고 할당 전에 거부한다.
-        2 | 3 if uncompressed_size > compressed.len().saturating_mul(255).saturating_add(64) => {
+        // LZ4 최대 압축률(약 255:1) 또는 512 MiB 상한을 넘는 크기는 할당 전에 거부한다.
+        2 | 3
+            if uncompressed_size > MAX_BLOCK_UNCOMP_SIZE
+                || uncompressed_size > compressed.len().saturating_mul(255).saturating_add(64) =>
+        {
             Err(format!(
                 "LZ4 블록 크기가 비정상입니다: {} → {uncompressed_size}",
                 compressed.len()
@@ -913,6 +916,8 @@ mod lzma_block_tests {
     fn corrupt_sizes_return_errors_instead_of_aborting() {
         assert!(decompress_block(&[0u8; 3], 1024 * 1024, 1).is_err());
         assert!(decompress_block(&[0u8; 16], usize::MAX / 2, 2).is_err());
+        // 압축률(255:1) 이하여도 512 MiB 상한 초과 시 할당 전에 거부
+        assert!(decompress_block(&[], MAX_BLOCK_UNCOMP_SIZE + 1, 2).is_err());
         let mut r = BinReader::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0], false);
         assert!(r.read_count_i32(4, "test").is_err());
         let mut r = BinReader::new(&[0x10, 0x00, 0x00, 0x00, 0, 0, 0, 0], false);

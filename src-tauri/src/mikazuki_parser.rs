@@ -52,9 +52,11 @@ pub fn parse(song_id: &str, chart_name: &str, text: &str) -> ParsedChart {
         } else if line.starts_with("#ARB::") {
             if !bpm_events.is_empty() {
                 let delta_time = area_len_beats * (240.0 / current_bpm);
-                if delta_time.is_finite() {
-                    current_beat += area_len_beats;
-                    current_time_sec += delta_time;
+                let next_beat = current_beat + area_len_beats;
+                let next_time = current_time_sec + delta_time;
+                if delta_time.is_finite() && next_beat.is_finite() && next_time.is_finite() {
+                    current_beat = next_beat;
+                    current_time_sec = next_time;
                 }
             }
 
