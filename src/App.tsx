@@ -27,7 +27,7 @@ const FILTERS: ReadonlyArray<readonly [FilterMode, string]> = [
   ["lv9plus", "Lv.9+ 포함"],
 ];
 
-const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 
 function sanitizeSaveName(raw: string): string {
   let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
@@ -242,7 +242,7 @@ export default function App() {
         directory: true,
         multiple: false,
       });
-      if (typeof picked === "string" && picked) {
+      if (typeof picked === "string" && picked.trim()) {
         setGamePath(picked);
         await runIndex(picked);
       }
@@ -258,7 +258,7 @@ export default function App() {
         directory: true,
         multiple: false,
       });
-      if (typeof picked === "string" && picked) {
+      if (typeof picked === "string" && picked.trim()) {
         setOutputDir(picked);
       }
     } catch (e) {
@@ -523,7 +523,7 @@ export default function App() {
                 추출 설정
               </button>
             </div>
-            {activeTab === "bms" && activeChart && (
+            {activeTab === "bms" && !loadingDetail && activeChart && (
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                 <button className="btn" onClick={() => void handleCopyBms()}>
                   <Copy size={13} />
@@ -560,11 +560,11 @@ export default function App() {
                     표시할 채보 데이터가 없습니다.
                   </div>
                 )}
-                {!loadingDetail && activeChart && (
+                {!loadingDetail && activeChart && activeDetail && (
                   <>
                     <div className="diff-bar">
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                        {activeDetail!.charts.map((c, idx) => (
+                        {activeDetail.charts.map((c, idx) => (
                           <button
                             key={c.name}
                             className={`pill ${

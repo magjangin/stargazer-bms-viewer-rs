@@ -178,9 +178,13 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
 
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
-    let p = Path::new(path.trim());
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("폴더 경로가 비어 있습니다.".into());
+    }
+    let p = Path::new(trimmed);
     if !p.is_dir() {
-        return Err(format!("폴더가 존재하지 않습니다: {}", path.trim()));
+        return Err(format!("폴더가 존재하지 않습니다: {trimmed}"));
     }
     Command::new("explorer")
         .arg(p)
